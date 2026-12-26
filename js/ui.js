@@ -1,0 +1,619 @@
+/* ============================================================
+ * ui.js — HUD 实时显示、设置抽屉、映射/校准编辑器、虚拟遥控器
+ * ============================================================ */
+(function (global) {
+  'use strict';
+  const FPV = global.FPV = global.FPV || {};
+  const CHANNELS = FPV.CHANNELS;
+  const $ = (id) => document.getElementById(id);
+
+  function el(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+
+  class UI {
+    constructor(ctx) {
+      this.cfg = ctx.cfg;
+      this.input = ctx.input;
+      this.physics = ctx.physics;
+      this.race = ctx.race;
+      this.world = ctx.world;
+      this.actions = ctx.actions;
+      this.activeTab = 'device';
+      this.alertEls = new Map();
+      this.captureHandler = null;
+      this.toastTimer = null;
+      this._buildChBars();
+      this._buildGateDots();
+      this._bindStatic();
+      this._initVirtualRC();
+      this.renderSettings();
+    }
+
+    _buildChBars() {
+      const box = $('ch-bars');
+      box.innerHTML = '';
+      this.chRows = {};
+      for (const ch of CHANNELS) {
+        const row = el('div', 'ch-row');
+        row.appendChild(el('span', 'ch-name', FPV.CHANNEL_SHORT[ch]));
+        const track = el('div', 'ch-track');
+        const fill = el('div', 'ch-fill' + (ch === 'throttle' ? ' throttle' : ''));
+        track.appendChild(fill);
+        row.appendChild(track);
+        const val = el('span', 'ch-val', '0.00');
+        row.appendChild(val);
+        box.appendChild(row);
+        this.chRows[ch] = { row, fill, val };
+      }
+    }
+
+    _buildGateDots() {
+      const box = $('gate-dots');
+      box.innerHTML = '';
+      this.gateDots = [];
+      const n = this.world.gates.length;
+      for (let i = 0; i < n; i++) {
+        const d = el('i');
+        d.title = this.world.gates[i].name;
+        box.appendChild(d);
+        this.gateDots.push(d);
+      }
+    }
+
+    _bindStatic() {
+      $('btn-arm').addEventListener('click', () => this.actions.arm());
+      $('btn-reset').addEventListener('click', () => this.actions.reset());
+      $('btn-settings').addEventListener('click', () => this.toggleSettings());
+      $('btn-close-settings').addEventListener('click', () => this.closeSettings());
+      $('btn-quick-cal').addEventListener('click', () => {
+        if (this.input.calibrateCenter()) this.saveConfig();
+        this.renderSettings();
+      });
+      $('settings-tabs').addEventListener('click', (e) => {
+        const b = e.target.closest('button[data-tab]');
+        if (!b) return;
+        this.activeTab = b.dataset.tab;
+        Array.from($('settings-tabs').children).forEach(x => x.classList.toggle('active', x === b));
+        this.renderSettings();
+      });
+      // 捕获设置面板中的按键
+      window.addEventListener('keydown', (e) => {
+        if (!this.captureHandler) return;
+        e.preventDefault(); e.stopPropagation();
+        const fn = this.captureHandler;
+        this.captureHandler = null;
+        fn(e.code);
+        this.renderSettings();
+      }, true);
+    }
+
+    toggleSettings() {
+      const s = $('settings');
+      s.classList.toggle('hidden');
+      if (!s.classList.contains('hidden')) this.renderSettings();
+    }
+    openSettings(tab) {
+      if (tab) this.activeTab = tab;
+      $('settings').classList.remove('hidden');
+      Array.from($('settings-tabs').children).forEach(x => x.classList.toggle('active', x.dataset.tab === this.activeTab));
+      this.renderSettings();
+    }
+    closeSettings() { $('settings').classList.add('hidden'); }
+    isSettingsOpen() { return !$('settings').classList.contains('hidden'); }
+
+    saveConfig() { FPV.saveConfig(this.cfg); }
+
+    showAlert(key, level, message) {
+      const box = $('alerts');
+      if (level === 'clear') {
+        const old = this.alertEls.get(key);
+        if (old) { old.remove(); this.alertEls.delete(key); }
+        return;
+      }
+      let node = this.alertEls.get(key);
+      if (!node) {
+        node = el('div', 'alert ' + level);
+        box.appendChild(node);
+        this.alertEls.set(key, node);
+      }
+      node.className = 'alert ' + level;
+      node.textContent = message;
+      while (box.children.length > 4) box.removeChild(box.firstChild);
+    }
+
+    showEvent(text, kind) {
+      const t = $('event-toast');
+      t.textContent = text;
+      t.className = 'event-toast show ' + (kind || '');
+      clearTimeout(this.toastTimer);
+      this.toastTimer = setTimeout(() => { t.className = 'event-toast'; }, 2200);
+    }
+
+    /* ---------- 每帧 HUD 更新 ---------- */
+    update(telemetry, raceState, fps) {
+      const t = telemetry, r = raceState;
+      $('m-speed').textContent = t.speedKmh.toFixed(1);
+      $('m-alt').textContent = t.altitude.toFixed(1);
+      $('m-vspeed').textContent = (t.verticalSpeed >= 0 ? '+' : '') + t.verticalSpeed.toFixed(1);
+      $('m-heading').textContent = Math.round(t.heading);
+      $('m-pitch').textContent = t.pitch.toFixed(1);
+      $('m-roll').textContent = t.roll.toFixed(1);
+      $('m-throttle').textContent = Math.round(t.throttle * 100);
+      $('m-collisions').textContent = r.collisions;
+      $('m-timer').textContent = this.race.format(r.elapsed);
+      $('m-lap').textContent = r.lap;
+      $('m-best').textContent = this.race.format(r.bestLap);
+      $('m-next-gate').textContent = r.nextGateName;
+      $('chip-fps').textContent = Math.round(fps) + ' FPS';
+
+      const gEl = $('m-ground');
+      if (t.crashed) { gEl.textContent = '⚠ 已坠毁 · 按 R 重置'; gEl.className = 'crash'; }
+      else if (t.onGround) { gEl.textContent = '地面待机'; gEl.className = ''; }
+      else { gEl.textContent = '飞行中'; gEl.className = 'air'; }
+
+      // 姿态仪
+      const rot = $('horizon-rot');
+      rot.setAttribute('transform', `translate(80 45) rotate(${-t.roll.toFixed(1)}) translate(0 ${(t.pitch * 0.65).toFixed(1)}) translate(-80 -45)`);
+
+      // 顶栏状态
+      const dev = this.input.getActiveDevice();
+      const chipDev = $('chip-device');
+      chipDev.textContent = '设备：' + (dev ? dev.label.split(' · ')[0] : '无');
+      chipDev.className = 'chip ' + (this.input.connectionLost ? 'chip-error' : 'chip-ok');
+      const chipArm = $('chip-arm');
+      chipArm.textContent = t.crashed ? '已坠毁' : (t.armed ? '已解锁' : '未解锁');
+      chipArm.className = 'chip ' + (t.crashed ? 'chip-error' : (t.armed ? 'chip-on' : 'chip-off'));
+      $('chip-mode').textContent = t.mode === 'acro' ? '手动 Acro' : '自稳 Angle';
+      const btnArm = $('btn-arm');
+      btnArm.textContent = t.armed ? '上锁电机' : '解锁电机';
+      btnArm.className = 'btn btn-accent' + (t.armed ? ' armed' : '');
+
+      // 门进度点
+      for (let i = 0; i < this.gateDots.length; i++) {
+        this.gateDots[i].className = i === r.nextGate ? 'next' : (i === 0 || i < r.nextGate ? 'done' : '');
+      }
+
+      // 通道条
+      const sticks = this.input.sticks;
+      for (const ch of CHANNELS) {
+        const row = this.chRows[ch];
+        const v = sticks[ch];
+        if (ch === 'throttle') {
+          row.fill.style.left = '0%';
+          row.fill.style.width = (v * 100).toFixed(1) + '%';
+        } else {
+          const w = Math.abs(v) * 50;
+          row.fill.style.left = (v >= 0 ? 50 : 50 - w).toFixed(1) + '%';
+          row.fill.style.width = w.toFixed(1) + '%';
+        }
+        row.val.textContent = this.input.channelValid[ch] ? v.toFixed(2) : 'ERR';
+        row.row.classList.toggle('invalid', !this.input.channelValid[ch]);
+      }
+      const profKey = dev ? dev.profileKey : 'keyboard';
+      $('input-profile').textContent = this.cfg.profiles[profKey] ? this.cfg.profiles[profKey].label : profKey;
+      const st = $('input-status');
+      if (this.input.connectionLost) { st.textContent = '设备未连接 / 信号中断'; st.className = 'error'; }
+      else if (CHANNELS.some(c => !this.input.channelValid[c])) { st.textContent = '通道信号异常'; st.className = 'error'; }
+      else if (Object.keys(this.input.alertState).some(k => this.input.alertState[k].level === 'warn')) { st.textContent = '存在输入警告'; st.className = 'warn'; }
+      else { st.textContent = '信号正常'; st.className = 'ok'; }
+
+      // 特效
+      $('collision-vignette').style.opacity = r.flash.toFixed(2);
+      $('gate-flash').style.opacity = (r.gateFlash * 0.6).toFixed(2);
+      $('crosshair').style.display = this.cfg.cameraMode === 'fpv' ? 'block' : 'none';
+      $('virtual-rc').classList.toggle('hidden', this.input.activeDeviceId !== 'rc-virtual');
+
+      // 功能键提示
+      const prof = this.cfg.profiles[profKey];
+      $('hint-arm').textContent = profKey === 'keyboard' ? FPV.keyName(prof.functions.arm) : '设备键';
+      $('hint-reset').textContent = profKey === 'keyboard' ? FPV.keyName(prof.functions.reset) : '设备键';
+      $('hint-mode').textContent = profKey === 'keyboard' ? FPV.keyName(prof.functions.mode) : '设备键';
+      $('hint-view').textContent = profKey === 'keyboard' ? FPV.keyName(prof.functions.view) : '设备键';
+      $('hint-pause').textContent = profKey === 'keyboard' ? FPV.keyName(prof.functions.pause) : '设备键';
+
+      // 设置面板打开时刷新实时数值
+      if (this.isSettingsOpen()) this._refreshLiveFields();
+    }
+
+    /* ---------- 设置面板渲染 ---------- */
+    renderSettings() {
+      const body = $('settings-body');
+      body.innerHTML = '';
+      if (this.activeTab === 'device') this._renderDeviceTab(body);
+      else if (this.activeTab === 'mapping') this._renderMappingTab(body);
+      else if (this.activeTab === 'calibration') this._renderCalibrationTab(body);
+      else if (this.activeTab === 'sensitivity') this._renderSensitivityTab(body);
+      else if (this.activeTab === 'scene') this._renderSceneTab(body);
+    }
+
+    _sec(body, title) {
+      const h = el('div', 'sec-title', title);
+      body.appendChild(h);
+      return h;
+    }
+
+    _note(body, text) {
+      body.appendChild(el('div', 'note', text));
+    }
+
+    _btn(text, cls, onClick) {
+      const b = el('button', 'btn ' + (cls || ''), text);
+      b.addEventListener('click', onClick);
+      return b;
+    }
+
+    _slider(body, label, obj, key, min, max, step, suffix, onChange) {
+      const row = el('div', 'form-row');
+      row.appendChild(el('label', '', label));
+      const input = document.createElement('input');
+      input.type = 'range'; input.min = min; input.max = max; input.step = step; input.value = obj[key];
+      const val = el('span', 'range-val', Number(obj[key]).toFixed(step < 1 ? 2 : 0) + (suffix || ''));
+      input.addEventListener('input', () => {
+        obj[key] = Number(input.value);
+        val.textContent = Number(obj[key]).toFixed(step < 1 ? 2 : 0) + (suffix || '');
+        this.saveConfig();
+        if (onChange) onChange();
+      });
+      row.appendChild(input); row.appendChild(val);
+      body.appendChild(row);
+    }
+
+    _renderDeviceTab(body) {
+      this._sec(body, '可用控制设备');
+      this._note(body, '选择设备后立即生效；支持热插拔检测。键盘与虚拟遥控器始终可用，手柄/遥控器插入后可自动识别。');
+      const devices = this.input.getDevices();
+      for (const d of devices) {
+        const card = el('div', 'dev-card' + (this.input.activeDeviceId === d.id ? ' active' : ''));
+        const dot = el('span', 'dev-dot ' + (d.connected ? '' : 'idle'));
+        card.appendChild(dot);
+        const info = el('div', 'dev-info');
+        info.appendChild(el('b', '', d.label));
+        info.appendChild(el('small', '', d.detail));
+        card.appendChild(info);
+        const btn = this._btn(d.id === this.input.activeDeviceId ? '使用中' : '切换',
+          d.id === this.input.activeDeviceId ? 'btn-accent' : '',
+          () => {
+            if (this.input.selectDevice(d.id)) { this.saveConfig(); this.renderSettings(); }
+          });
+        if (d.id === this.input.activeDeviceId) btn.disabled = true;
+        card.appendChild(btn);
+        body.appendChild(card);
+      }
+
+      this._sec(body, '遥控器串口接收机（WebSerial）');
+      this._note(body, '将 ELRS / Crossfire / SBUS / IBUS 接收机通过 USB-TTL 接到电脑，选择协议并连接。需在 localhost 或 HTTPS 下使用 Chrome/Edge；SBUS 需硬件反相器。');
+      if (!navigator.serial) {
+        this._note(body, '⚠ 当前环境不支持 WebSerial（非 localhost 或非 Chromium 浏览器）。可先用「遥控器 USB 摇杆」或「虚拟遥控器」体验。');
+      }
+      const row1 = el('div', 'form-row');
+      row1.appendChild(el('label', '', '解析协议'));
+      const selProto = document.createElement('select');
+      [['auto', '自动识别'], ['crsf', 'CRSF (420k)'], ['sbus', 'SBUS (100k)'], ['ibus', 'IBUS (115200)']]
+        .forEach(([v, t]) => { const o = el('option', '', t); o.value = v; selProto.appendChild(o); });
+      selProto.value = this.input.serial.protocol;
+      row1.appendChild(selProto);
+      body.appendChild(row1);
+      const row2 = el('div', 'form-row');
+      row2.appendChild(el('label', '', '波特率'));
+      const selBaud = document.createElement('select');
+      [420000, 115200, 100000, 921600, 57600].forEach(v => {
+        const o = el('option', '', String(v)); o.value = v; selBaud.appendChild(o);
+      });
+      selBaud.value = String(this.input.serial.baud);
+      row2.appendChild(selBaud);
+      body.appendChild(row2);
+      const br = el('div', 'btn-row');
+      br.appendChild(this._btn(this.input.serial.port ? '断开串口' : '连接串口接收机',
+        this.input.serial.port ? 'btn-danger' : 'btn-accent', async () => {
+          if (this.input.serial.port) await this.input.disconnectSerial();
+          else await this.input.connectSerial(selProto.value, Number(selBaud.value));
+          this.renderSettings();
+        }));
+      br.appendChild(this._btn('启用虚拟遥控器', '', () => {
+        if (this.input.selectDevice('rc-virtual')) { this.saveConfig(); this.renderSettings(); }
+      }));
+      body.appendChild(br);
+
+      this._sec(body, '输入信号诊断');
+      const table = el('table', 'diag-table');
+      table.innerHTML = '<tr><th>通道</th><th>原始值</th><th>校准后</th><th>状态</th></tr>';
+      for (const ch of CHANNELS) {
+        const tr = el('tr');
+        tr.appendChild(el('td', '', FPV.CHANNEL_SHORT[ch]));
+        tr.appendChild(el('td', '', Number(this.input.raw[ch]).toFixed(3)));
+        tr.appendChild(el('td', '', Number(this.input.sticks[ch]).toFixed(3)));
+        tr.appendChild(el('td', this.input.channelValid[ch] ? 'ok' : 'bad', this.input.channelValid[ch] ? '正常' : '异常'));
+        table.appendChild(tr);
+      }
+      body.appendChild(table);
+      this._note(body, `串口帧计数：${this.input.serial.frameCount} · 校验错误：${this.input.serial.errorCount}`);
+    }
+
+    _captureBtn(label, onCaptured) {
+      const b = el('button', 'btn', label);
+      b.addEventListener('click', () => {
+        if (this.captureHandler) {
+          const prev = this.captureHandler;
+          this.captureHandler = null;
+          prev(null);
+        }
+        b.classList.add('capturing');
+        b.textContent = '请按键…';
+        this.captureHandler = (code) => {
+          b.classList.remove('capturing');
+          if (code) onCaptured(code);
+          else b.textContent = label;
+        };
+      });
+      return b;
+    }
+
+    _renderMappingTab(body) {
+      const dev = this.input.getActiveDevice();
+      const key = dev ? dev.profileKey : 'keyboard';
+      const prof = this.cfg.profiles[key];
+      this._sec(body, '通道映射 · ' + prof.label);
+      const presetRow = el('div', 'preset-row');
+      presetRow.appendChild(el('label', '', '快速预设'));
+      const presets = document.createElement('select');
+      const options = key === 'gamepad' ? [['', '选择预设…'], ['mode2', 'Mode 2（左油门/右俯仰）'], ['mode3', 'Mode 3'], ['mode4', 'Mode 4']]
+        : key === 'rc-usb' ? [['', '选择预设…'], ['aetr', 'AETR（CH1横滚 CH2俯仰 CH3油门 CH4偏航）'], ['etaR', 'ETA R（CH1油门 CH2偏航 CH3俯仰 CH4横滚）']]
+          : [['', '选择预设…'], ['default', '恢复当前设备默认映射']];
+      options.forEach(([v, t]) => { const o = el('option', '', t); o.value = v; presets.appendChild(o); });
+      presets.addEventListener('change', () => {
+        if (presets.value && this.input.applyPreset(key, presets.value)) {
+          this.saveConfig(); this.renderSettings();
+        }
+      });
+      presetRow.appendChild(presets);
+      body.appendChild(presetRow);
+
+      for (const ch of CHANNELS) {
+        const row = el('div', 'map-row');
+        row.appendChild(el('span', 'ch-label', FPV.CHANNEL_SHORT[ch]));
+        const ctrl = el('div', 'map-controls');
+        const m = prof.mapping[ch];
+        if (key === 'keyboard') {
+          ctrl.appendChild(this._captureBtn('增 ' + FPV.keyName(m.pos), (code) => { this.input.setMapping(key, ch, { pos: code }); this.saveConfig(); }));
+          ctrl.appendChild(this._captureBtn('减 ' + FPV.keyName(m.neg), (code) => { this.input.setMapping(key, ch, { neg: code }); this.saveConfig(); }));
+        } else if (key === 'rc-virtual') {
+          ctrl.appendChild(el('span', 'note', '使用下方屏幕双摇杆直接控制'));
+        } else {
+          const src = document.createElement('select');
+          [['axis', '轴 Axis'], ['button', '按键 Button']].forEach(([v, t]) => { const o = el('option', '', t); o.value = v; src.appendChild(o); });
+          if (key === 'rc-serial') {
+            src.innerHTML = '';
+            const o = el('option', '', 'PPM 通道 CH'); o.value = 'channel'; src.appendChild(o);
+          }
+          src.value = m.source || 'axis';
+          src.addEventListener('change', () => { this.input.setMapping(key, ch, { source: src.value }); this.saveConfig(); this.renderSettings(); });
+          ctrl.appendChild(src);
+          const idx = document.createElement('select');
+          const max = key === 'rc-serial' ? 16 : (src.value === 'button' ? 16 : 15);
+          for (let i = 0; i < max; i++) {
+            const o = el('option', '', key === 'rc-serial' ? 'CH' + (i + 1) : (src.value === 'button' ? 'B' + i : 'AX' + i));
+            o.value = i; idx.appendChild(o);
+          }
+          idx.value = String(m.index || 0);
+          idx.addEventListener('change', () => { this.input.setMapping(key, ch, { index: Number(idx.value) }); this.saveConfig(); });
+          ctrl.appendChild(idx);
+        }
+        const inv = el('label', 'note', '反向');
+        inv.style.margin = '0'; inv.style.display = 'flex'; inv.style.alignItems = 'center'; inv.style.gap = '3px';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox'; cb.checked = !!m.invert;
+        cb.addEventListener('change', () => { this.input.setMapping(key, ch, { invert: cb.checked }); this.saveConfig(); });
+        inv.appendChild(cb);
+        row.appendChild(ctrl);
+        row.appendChild(inv);
+        body.appendChild(row);
+      }
+
+      this._sec(body, '功能按键映射');
+      const fnNames = { arm: '解锁/上锁', reset: '重置', mode: '手动/自稳', view: '切换视角', pause: '暂停' };
+      for (const fn of ['arm', 'reset', 'mode', 'view', 'pause']) {
+        const row = el('div', 'map-row');
+        row.appendChild(el('span', 'ch-label', fnNames[fn]));
+        const ctrl = el('div', 'map-controls');
+        const b = prof.functions[fn];
+        if (key === 'keyboard') {
+          ctrl.appendChild(this._captureBtn(FPV.keyName(b), (code) => { this.input.setFunction(key, fn, code); this.saveConfig(); }));
+        } else if (key === 'rc-virtual') {
+          ctrl.appendChild(el('span', 'note', '虚拟遥控器面板按钮'));
+        } else {
+          const src = document.createElement('select');
+          const opts = key === 'rc-serial' ? [['channel', 'PPM 通道']] : [['button', '按键 Button'], ['axis', '轴 Axis']];
+          opts.forEach(([v, t]) => { const o = el('option', '', t); o.value = v; src.appendChild(o); });
+          src.value = (typeof b === 'object' && b.source) || 'button';
+          src.addEventListener('change', () => { this.input.setFunction(key, fn, { source: src.value, index: 0 }); this.saveConfig(); this.renderSettings(); });
+          ctrl.appendChild(src);
+          const idx = document.createElement('select');
+          const max = src.value === 'channel' ? 16 : 16;
+          for (let i = 0; i < max; i++) {
+            const o = el('option', '', src.value === 'channel' ? 'CH' + (i + 1) : (src.value === 'button' ? 'B' + i : 'AX' + i));
+            o.value = i; idx.appendChild(o);
+          }
+          idx.value = String((typeof b === 'object' && b.index) || 0);
+          idx.addEventListener('change', () => { this.input.setFunction(key, fn, { source: src.value, index: Number(idx.value), threshold: 0.5 }); this.saveConfig(); });
+          ctrl.appendChild(idx);
+        }
+        row.appendChild(ctrl);
+        row.appendChild(el('span', ''));
+        body.appendChild(row);
+      }
+      this._note(body, '提示：修改映射后如出现通道异常，请到「校准」页核对中位与行程范围。');
+    }
+
+    _renderCalibrationTab(body) {
+      const dev = this.input.getActiveDevice();
+      const key = dev ? dev.profileKey : 'keyboard';
+      const prof = this.cfg.profiles[key];
+      this._sec(body, '中位与行程校准 · ' + prof.label);
+      if (key === 'keyboard') {
+        this._note(body, '键盘为数字量输入（按下/松开），无需中位或行程校准。如需调整手感，请前往「灵敏度」页。');
+        return;
+      }
+      this._note(body, '操作步骤：① 将所有摇杆回中、油门拉到最低 → 点击「一键中位校准」；② 依次把摇杆推到各方向极限 → 点击「记录行程端点」；③ 若需微调可直接编辑下列数值。');
+      const br = el('div', 'btn-row');
+      br.appendChild(this._btn('一键中位校准', 'btn-accent', () => {
+        if (this.input.calibrateCenter()) { this.saveConfig(); this.renderSettings(); }
+      }));
+      br.appendChild(this._btn('记录行程端点', '', () => {
+        if (this.input.calibrateFull()) { this.saveConfig(); this.renderSettings(); }
+      }));
+      br.appendChild(this._btn('恢复默认', 'btn-danger', () => {
+        this.input.resetCalibration(key); this.saveConfig(); this.renderSettings();
+      }));
+      body.appendChild(br);
+      const head = el('div', 'cal-row');
+      head.appendChild(el('span', 'ch-label', '通道'));
+      head.appendChild(el('span', 'cal-inputs', '最小 / 中位 / 最大（原始值）'));
+      head.appendChild(el('span', 'cal-raw', '实时'));
+      body.appendChild(head);
+      for (const ch of CHANNELS) {
+        const cal = prof.calibration[ch];
+        const row = el('div', 'cal-row');
+        row.appendChild(el('span', 'ch-label', FPV.CHANNEL_SHORT[ch]));
+        const inputs = el('div', 'cal-inputs');
+        for (const field of ['min', 'center', 'max']) {
+          const inp = document.createElement('input');
+          inp.type = 'number'; inp.step = '0.01'; inp.value = Number(cal[field]).toFixed(2);
+          inp.addEventListener('change', () => {
+            this.input.setCalibration(key, ch, field, Number(inp.value));
+            this.saveConfig();
+          });
+          inputs.appendChild(inp);
+        }
+        row.appendChild(inputs);
+        row.appendChild(el('span', 'cal-raw', Number(this.input.raw[ch]).toFixed(2)));
+        body.appendChild(row);
+      }
+      this._note(body, '校准后通道条应显示：油门 0.00 为最低，其余三轴回中显示 0.00。');
+    }
+
+    _renderSensitivityTab(body) {
+      const s = this.cfg.sensitivity;
+      this._sec(body, '全局手感');
+      this._slider(body, '总增益 Master', s, 'masterGain', 0.2, 2.0, 0.05, '×');
+      this._slider(body, '摇杆死区 Deadband', s, 'deadband', 0, 0.2, 0.01, '');
+      this._slider(body, '输入平滑 Smoothing', s, 'smoothing', 0, 0.85, 0.05, '');
+      this._slider(body, '键盘油门变化速度', s, 'throttleRamp', 0.2, 2.0, 0.05, '/s');
+      this._slider(body, '键盘姿态响应速度', s, 'keyboardRamp', 2, 15, 0.5, '');
+      this._slider(body, '自稳最大倾角', s, 'angleMaxTilt', 15, 60, 1, '°');
+
+      this._sec(body, '角速度 Rate（手动模式）');
+      for (const ch of ['roll', 'pitch', 'yaw']) {
+        this._slider(body, FPV.CHANNEL_LABELS[ch] + ' 速率', s.rates, ch, 80, 900, 10, '°/s');
+      }
+      this._sec(body, '指数曲线 Expo（中心柔和度）');
+      for (const ch of ['roll', 'pitch', 'yaw']) {
+        this._slider(body, FPV.CHANNEL_LABELS[ch] + ' Expo', s.expo, ch, 0, 0.9, 0.05, '');
+      }
+
+      this._sec(body, '相机与辅助');
+      this._slider(body, 'FPV 相机上仰角', this.cfg, 'cameraTilt', 0, 45, 1, '°', () => this.world.updateCameraSettings());
+      this._slider(body, 'FPV 视角 FOV', this.cfg, 'cameraFov', 70, 130, 2, '°', () => this.world.updateCameraSettings());
+      const mkCheck = (label, obj, key, cb) => {
+        const row = el('div', 'form-row');
+        row.appendChild(el('label', '', label));
+        const inp = document.createElement('input');
+        inp.type = 'checkbox'; inp.checked = !!obj[key];
+        inp.addEventListener('change', () => { obj[key] = inp.checked; this.saveConfig(); if (cb) cb(inp.checked); });
+        row.appendChild(inp);
+        body.appendChild(row);
+      };
+      mkCheck('显示赛道引导线', this.cfg, 'showGuides', () => this.world.updateCameraSettings());
+      mkCheck('启用音效', this.cfg, 'soundEnabled', (v) => this.race.sound.setEnabled(v));
+      mkCheck('坠毁后自动复位', this.cfg, 'autoRecover');
+    }
+
+    _renderSceneTab(body) {
+      this._sec(body, '训练场说明');
+      this._note(body, '场地约 90 × 90 米，包含 7 道赛道门（G1~G6 + FINISH 起终点门）、12 根绕桩、5 面障碍墙与 1 座悬空平台。依次穿过绿色高亮门，最后穿过金色 FINISH 门即完成一圈。');
+      this._note(body, '建议先用「手动 Acro」熟悉手感；若难以控制，按 M 切换「自稳 Angle」模式（松杆自动回平）。悬停油门约 45%。');
+      const r = this.race.getState();
+      this._sec(body, '当前成绩');
+      const table = el('table', 'diag-table');
+      table.innerHTML = `
+        <tr><th>项目</th><th>数值</th></tr>
+        <tr><td>完成圈数</td><td>${r.lap}</td></tr>
+        <tr><td>最快单圈</td><td>${this.race.format(r.bestLap)}</td></tr>
+        <tr><td>碰撞次数</td><td>${r.collisions}</td></tr>
+        <tr><td>严重坠毁</td><td>${r.crashCount}</td></tr>`;
+      body.appendChild(table);
+      const br = el('div', 'btn-row');
+      br.appendChild(this._btn('重置飞行', 'btn-accent', () => this.actions.reset()));
+      br.appendChild(this._btn('清空成绩', '', () => { this.race.reset(true); this.actions.reset(); this.renderSettings(); }));
+      body.appendChild(br);
+      this._sec(body, '配置管理');
+      const br2 = el('div', 'btn-row');
+      br2.appendChild(this._btn('恢复全部默认配置', 'btn-danger', () => {
+        this.cfg = FPV.resetConfig();
+        location.reload();
+      }));
+      body.appendChild(br2);
+      this._note(body, '所有映射、校准与灵敏度设置均自动保存在本地浏览器。');
+    }
+
+    _refreshLiveFields() {
+      if (this.activeTab !== 'calibration') return;
+      const key = this.input.getActiveDevice().profileKey;
+      if (key === 'keyboard') return;
+      const rows = $('settings-body').querySelectorAll('.cal-row');
+      for (let i = 0; i < CHANNELS.length; i++) {
+        const cell = rows[i + 1] && rows[i + 1].querySelector('.cal-raw');
+        if (cell) cell.textContent = Number(this.input.raw[CHANNELS[i]]).toFixed(2);
+      }
+    }
+
+    /* ---------- 虚拟遥控器 ---------- */
+    _initVirtualRC() {
+      const setup = (padId, knobId, side) => {
+        const pad = $(padId), knob = $(knobId);
+        const update = (e) => {
+          const rect = pad.getBoundingClientRect();
+          const radius = rect.width / 2 - 12;
+          const cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
+          let dx = (e.clientX - cx) / radius, dy = (cy - e.clientY) / radius;
+          const len = Math.hypot(dx, dy);
+          if (len > 1) { dx /= len; dy /= len; }
+          const maxOffset = radius - 10;
+          knob.style.transform = `translate(${dx * maxOffset}px, ${-dy * maxOffset}px)`;
+          if (side === 'left') {
+            this.input.setVirtualStick(0, Math.max(0, dy));   // 油门：上推增大
+            this.input.setVirtualStick(1, dx);                // 偏航
+          } else {
+            this.input.setVirtualStick(2, dy);                // 俯仰：上推前倾
+            this.input.setVirtualStick(3, dx);                // 横滚
+          }
+        };
+        const release = () => {
+          knob.style.transform = 'translate(0px, 0px)';
+          if (side === 'left') {
+            this.input.setVirtualStick(0, 0); this.input.setVirtualStick(1, 0);
+          } else {
+            this.input.setVirtualStick(2, 0); this.input.setVirtualStick(3, 0);
+          }
+        };
+        pad.addEventListener('pointerdown', (e) => { pad.setPointerCapture(e.pointerId); update(e); });
+        pad.addEventListener('pointermove', (e) => { if (pad.hasPointerCapture(e.pointerId)) update(e); });
+        pad.addEventListener('pointerup', release);
+        pad.addEventListener('pointercancel', release);
+      };
+      setup('vrc-left', 'vrc-knob-left', 'left');
+      setup('vrc-right', 'vrc-knob-right', 'right');
+      document.querySelectorAll('.vrc-buttons button').forEach(b => {
+        const idx = Number(b.dataset.vbtn);
+        b.addEventListener('pointerdown', () => this.input.setVirtualButton(idx, true));
+        b.addEventListener('pointerup', () => this.input.setVirtualButton(idx, false));
+        b.addEventListener('pointerleave', () => this.input.setVirtualButton(idx, false));
+      });
+    }
+  }
+
+  FPV.UI = UI;
+})(window);

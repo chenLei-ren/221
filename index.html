@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FPV 穿越机模拟器 · 统一输入映射与飞行训练</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <canvas id="viewport"></canvas>
+  <div id="collision-vignette" class="fx-layer"></div>
+  <div id="gate-flash" class="fx-layer"></div>
+  <div id="crosshair" class="crosshair"><span></span><span></span></div>
+
+  <div id="hud">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark">◈</span>
+        <span>FPV 穿越机模拟器</span>
+        <small>TRAINING SIM</small>
+      </div>
+      <div class="status-chips">
+        <span id="chip-device" class="chip">设备：—</span>
+        <span id="chip-arm" class="chip chip-off">未解锁</span>
+        <span id="chip-mode" class="chip">手动 Acro</span>
+        <span id="chip-fps" class="chip">-- FPS</span>
+      </div>
+      <div class="top-actions">
+        <button id="btn-arm" class="btn btn-accent" title="快捷键 Space">解锁电机</button>
+        <button id="btn-reset" class="btn" title="快捷键 R">重置</button>
+        <button id="btn-settings" class="btn" title="快捷键 Esc">设置</button>
+      </div>
+    </header>
+
+    <div id="alerts" class="alerts"></div>
+    <div id="event-toast" class="event-toast"></div>
+
+    <!-- 左侧飞行遥测 -->
+    <section class="panel telemetry" aria-label="飞行状态">
+      <div class="panel-title">飞行遥测 <span class="tag">TELEMETRY</span></div>
+      <div class="horizon-wrap">
+        <svg id="horizon" viewBox="0 0 160 90" width="160" height="90" aria-hidden="true">
+          <defs><clipPath id="hc"><rect x="2" y="2" width="156" height="86" rx="8"/></clipPath></defs>
+          <g clip-path="url(#hc)">
+            <rect x="0" y="0" width="160" height="90" fill="#0f1b2a"/>
+            <g id="horizon-rot">
+              <rect x="-160" y="-90" width="480" height="135" fill="#123048"/>
+              <rect x="-160" y="45" width="480" height="135" fill="#2b241c"/>
+              <line x1="-160" y1="45" x2="320" y2="45" stroke="#ffd166" stroke-width="2"/>
+              <line x1="60" y1="25" x2="100" y2="25" stroke="rgba(255,255,255,.45)" stroke-width="1"/>
+              <line x1="60" y1="65" x2="100" y2="65" stroke="rgba(255,255,255,.45)" stroke-width="1"/>
+            </g>
+            <line x1="62" y1="45" x2="74" y2="45" stroke="#ff4d6d" stroke-width="2.5"/>
+            <line x1="86" y1="45" x2="98" y2="45" stroke="#ff4d6d" stroke-width="2.5"/>
+            <circle cx="80" cy="45" r="2.5" fill="#ff4d6d"/>
+          </g>
+          <rect x="2" y="2" width="156" height="86" rx="8" fill="none" stroke="rgba(120,190,230,.35)" stroke-width="1.5"/>
+        </svg>
+      </div>
+      <div class="metric-grid">
+        <div class="metric big"><label>地速</label><div><b id="m-speed">0.0</b><em>km/h</em></div></div>
+        <div class="metric big"><label>高度</label><div><b id="m-alt">0.0</b><em>m</em></div></div>
+        <div class="metric"><label>垂直速度</label><div><b id="m-vspeed">0.0</b><em>m/s</em></div></div>
+        <div class="metric"><label>航向</label><div><b id="m-heading">0</b><em>°</em></div></div>
+        <div class="metric"><label>俯仰</label><div><b id="m-pitch">0.0</b><em>°</em></div></div>
+        <div class="metric"><label>横滚</label><div><b id="m-roll">0.0</b><em>°</em></div></div>
+        <div class="metric"><label>油门</label><div><b id="m-throttle">0</b><em>%</em></div></div>
+        <div class="metric"><label>碰撞</label><div><b id="m-collisions">0</b><em>次</em></div></div>
+      </div>
+      <div class="tele-foot"><span id="m-ground">地面待机</span><span id="m-tilt">悬停油门 ≈ 45%</span></div>
+    </section>
+
+    <!-- 右侧计时/计圈 -->
+    <section class="panel race-panel" aria-label="计时与计圈">
+      <div class="panel-title">赛道计时 <span class="tag">RACE</span></div>
+      <div class="timer" id="m-timer">00:00.000</div>
+      <div class="race-stats">
+        <div><label>已完成圈数</label><b id="m-lap">0</b></div>
+        <div><label>最快单圈</label><b id="m-best">--:--.---</b></div>
+        <div><label>下一计时门</label><b id="m-next-gate" class="gate-name">G1</b></div>
+      </div>
+      <div class="progress-dots" id="gate-dots"></div>
+      <div class="race-hint">依次穿过绿色高亮门，回到 <b>FINISH</b> 门完成一圈</div>
+    </section>
+
+    <!-- 右下输入通道监视 -->
+    <section class="panel input-panel" aria-label="输入通道">
+      <div class="panel-title">输入映射监视 <span class="tag" id="input-profile">键盘</span></div>
+      <div class="ch-bars" id="ch-bars"></div>
+      <div class="input-foot">
+        <span id="input-status" class="ok">信号正常</span>
+        <button id="btn-quick-cal" class="btn btn-mini">中位校准</button>
+      </div>
+    </section>
+
+    <!-- 虚拟遥控器 -->
+    <section id="virtual-rc" class="virtual-rc hidden" aria-label="虚拟遥控器">
+      <div class="vrc-stick" id="vrc-left" data-side="left">
+        <div class="vrc-ring"></div><div class="vrc-knob" id="vrc-knob-left"></div>
+        <span class="vrc-label">左摇杆 · 油门 / 偏航</span>
+      </div>
+      <div class="vrc-buttons">
+        <button data-vbtn="0">解锁</button><button data-vbtn="1">重置</button>
+        <button data-vbtn="2">模式</button><button data-vbtn="3">视角</button>
+        <button data-vbtn="4">暂停</button>
+      </div>
+      <div class="vrc-stick" id="vrc-right" data-side="right">
+        <div class="vrc-ring"></div><div class="vrc-knob" id="vrc-knob-right"></div>
+        <span class="vrc-label">右摇杆 · 俯仰 / 横滚</span>
+      </div>
+    </section>
+
+    <footer class="hints">
+      <span><kbd id="hint-arm">Space</kbd> 解锁/上锁</span>
+      <span><kbd id="hint-reset">R</kbd> 重置</span>
+      <span><kbd id="hint-mode">M</kbd> 手动/自稳</span>
+      <span><kbd id="hint-view">V</kbd> 视角</span>
+      <span><kbd id="hint-pause">P</kbd> 暂停</span>
+      <span><kbd>Esc</kbd> 设置</span>
+      <span class="hint-sep">|</span>
+      <span>W/S 油门 · ↑↓ 俯仰 · ←→ 横滚 · A/D 偏航</span>
+    </footer>
+
+    <!-- 设置抽屉 -->
+    <aside id="settings" class="settings hidden" aria-label="设置面板">
+      <div class="settings-head">
+        <h2>控制台设置</h2>
+        <button id="btn-close-settings" class="btn btn-mini">关闭 ✕</button>
+      </div>
+      <nav class="tabs" id="settings-tabs">
+        <button data-tab="device" class="active">设备</button>
+        <button data-tab="mapping">映射</button>
+        <button data-tab="calibration">校准</button>
+        <button data-tab="sensitivity">灵敏度</button>
+        <button data-tab="scene">场景</button>
+      </nav>
+      <div class="settings-body" id="settings-body"></div>
+    </aside>
+  </div>
+
+  <script src="vendor/three.min.js"></script>
+  <script src="js/config.js"></script>
+  <script src="js/input.js"></script>
+  <script src="js/physics.js"></script>
+  <script src="js/world.js"></script>
+  <script src="js/race.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>
