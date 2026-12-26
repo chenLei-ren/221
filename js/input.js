@@ -111,6 +111,8 @@
       this.signalWarning = '';
       this.devices = [];
       this.activeDeviceId = this.cfg.activeDevice || 'keyboard';
+      this.manualDeviceChoice = false;
+      this.knownGamepads = new Set();
       this.alertState = {};
       this._bindEvents();
       this._poll();
@@ -144,10 +146,12 @@
       });
       window.addEventListener('focus', () => { this._clearAlert('focus'); });
       window.addEventListener('gamepadconnected', (e) => {
-        this._alert('gp-' + e.gamepad.index, 'ok', `已连接：${e.gamepad.id.slice(0, 60)}`);
+        if (!e.gamepad) return;
+        this._onGamepadFound(e.gamepad);
         this._refreshDevices();
       });
       window.addEventListener('gamepaddisconnected', (e) => {
+        if (e.gamepad) this.knownGamepads.delete(e.gamepad.index);
         this._alert('gp-' + e.gamepad.index, 'warn', `已断开：${e.gamepad.id.slice(0, 60)}`);
         this._refreshDevices();
       });
@@ -179,11 +183,17 @@
         label: '键盘', detail: 'WASD / 方向键 · 即插即用',
         connected: true, status: 'ok'
       });
+      if (!navigator.getGamepads) {
+        this._alert('gamepad-api', 'error',
+          '当前浏览器不支持 Gamepad API（常见于微信/QQ内置浏览器或手机浏览器），请改用桌面版 Chrome / Edge / Firefox 打开');
+      } else {
+        this._clearAlert('gamepad-api');
+      }
       const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-      let gi = 0;
+      const foundPads = [];
       for (let i = 0; i < pads.length; i++) {
         const gp = pads[i];
-        if (!gp) continue;
+        if (!gp || !gp.connected) continue;
         const profileKey = this._classifyGamepad(gp.id);
         list.push({
           id: 'gamepad:' + gp.index, type: 'gamepad', profileKey, index: gp.index,
@@ -191,7 +201,7 @@
           detail: `${gp.axes.length} 轴 / ${gp.buttons.length} 键`,
           connected: true, status: 'ok'
         });
-        gi++;
+        if (!this.knownGamepads.has(gp.index)) foundPads.push(gp);
       }
       const serialOk = !!this.serial.port;
       list.push({
@@ -199,7 +209,7 @@
         label: '遥控器 · 串口接收机',
         detail: serialOk
           ? `已连接 ${this.serial.protocol.toUpperCase()} · ${this.serial.frameCount} 帧`
-          : (navigator.serial ? '未连接 · 点击右侧「连接串口」' : '当前浏览器不支持 WebSerial（请用 localhost 打开）'),
+          : (navigator.serial ? '未连接 · 点击右侧「连接串口」' : '当前浏览器不支持 WebSerial（需桌面 Chrome/Edge + HTTPS 或 localhost）'),
         connected: serialOk,
         status: serialOk ? 'ok' : 'idle'
       });
@@ -212,14 +222,41 @@
       const prevId = this.activeDeviceId;
       const prevDev = this.devices.find(d => d.id === prevId);
       this.devices = list;
+      for (const gp of foundPads) this._onGamepadFound(gp);
       if (!list.some(d => d.id === prevId)) {
         this.activeDeviceId = 'keyboard';
         this.cfg.activeDevice = 'keyboard';
+        this.manualDeviceChoice = false;
         this._alert('disconnect', 'error',
           `控制设备「${prevDev ? prevDev.label.split(' · ')[0] : prevId}」已断开，已自动切换为键盘；请重新连接或手动切换`);
         if (this.opts.onDeviceChange) this.opts.onDeviceChange(this.devices[0]);
       }
       return list;
+    }
+
+    _onGamepadFound(gp) {
+      this.knownGamepads.add(gp.index);
+      const kind = this._classifyGamepad(gp.id) === 'rc-usb' ? '遥控器 USB' : '游戏手柄';
+      this._alert('gp-' + gp.index, 'ok', `已检测到${kind}：${gp.id.slice(0, 56)}`);
+      // 若用户此前未手动锁定设备，则自动切换到新接入的手柄/遥控器
+      if (!this.manualDeviceChoice && this.activeDeviceId === 'keyboard') {
+        this.activeDeviceId = 'gamepad:' + gp.index;
+        this.cfg.activeDevice = this.activeDeviceId;
+        this._clearAlert('disconnect');
+        this._alert('gp-auto', 'ok', `已自动切换为${kind}，可直接操作摇杆；如需改回键盘请在「设置 → 设备」中切换`);
+        if (this.opts.onDeviceChange) this.opts.onDeviceChange(this.getActiveDevice());
+      }
+    }
+
+    rescanGamepads() {
+      this._refreshDevices();
+      const pads = this.devices.filter(d => d.type === 'gamepad');
+      return {
+        supported: !!navigator.getGamepads,
+        secure: window.isSecureContext,
+        count: pads.length,
+        pads
+      };
     }
 
     getDevices() { return this._refreshDevices(); }
@@ -250,6 +287,7 @@
       }
       this.activeDeviceId = id;
       this.cfg.activeDevice = id;
+      this.manualDeviceChoice = true;
       this.connectionLost = false;
       this.prevFunc = {};
       this._clearAlert('disconnect');

@@ -264,7 +264,26 @@
 
     _renderDeviceTab(body) {
       this._sec(body, '可用控制设备');
-      this._note(body, '选择设备后立即生效；支持热插拔检测。键盘与虚拟遥控器始终可用，手柄/遥控器插入后可自动识别。');
+      if (!navigator.getGamepads) {
+        this._note(body, '⚠ 当前浏览器不支持 Gamepad API（微信/QQ内置浏览器、部分手机浏览器常见）。请改用桌面版 Chrome / Edge / Firefox 打开本页面。');
+      } else {
+        this._note(body, '手柄连接步骤（浏览器隐私策略要求）：① 用桌面 Chrome / Edge / Firefox 打开页面并点击画面；② 插上或打开手柄电源；③ 按一下手柄上的任意按键（仅推动摇杆不会触发识别）；④ 识别后会自动切换，也可在下方手动选择。');
+      }
+      const br0 = el('div', 'btn-row');
+      br0.appendChild(this._btn('重新检测手柄', 'btn-accent', () => {
+        const res = this.input.rescanGamepads();
+        if (!res.supported) {
+          this.input._alert('gamepad-api', 'error', '当前浏览器不支持 Gamepad API，请改用桌面版 Chrome / Edge / Firefox');
+        } else if (res.count === 0) {
+          this.input._alert('gp-scan', 'warn',
+            '仍未检测到手柄：请先点击页面使其获得焦点，然后按一下手柄的 A / X / Start 键（仅移动摇杆无效）；若仍无反应，请更换桌面 Chrome/Edge 或改用 USB 有线连接');
+        } else {
+          this.input._clearAlert('gp-scan');
+          this.input._alert('gp-scan', 'ok', `已检测到 ${res.count} 个手柄/遥控器设备`);
+        }
+        this.renderSettings();
+      }));
+      body.appendChild(br0);
       const devices = this.input.getDevices();
       for (const d of devices) {
         const card = el('div', 'dev-card' + (this.input.activeDeviceId === d.id ? ' active' : ''));
@@ -285,7 +304,7 @@
       }
 
       this._sec(body, '遥控器串口接收机（WebSerial）');
-      this._note(body, '将 ELRS / Crossfire / SBUS / IBUS 接收机通过 USB-TTL 接到电脑，选择协议并连接。需在 localhost 或 HTTPS 下使用 Chrome/Edge；SBUS 需硬件反相器。');
+      this._note(body, '将 ELRS / Crossfire / SBUS / IBUS 接收机通过 USB-TTL 接到电脑，选择协议并连接。需桌面版 Chrome/Edge + HTTPS（GitHub Pages 可用）或 localhost；SBUS 需硬件反相器。');
       if (!navigator.serial) {
         this._note(body, '⚠ 当前环境不支持 WebSerial（非 localhost 或非 Chromium 浏览器）。可先用「遥控器 USB 摇杆」或「虚拟遥控器」体验。');
       }

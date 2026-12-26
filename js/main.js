@@ -6,6 +6,14 @@
   const FPV = global.FPV = global.FPV || {};
 
   function boot() {
+    if (!global.THREE || !FPV.InputManager || !FPV.World || !FPV.UI) {
+      document.body.innerHTML =
+        '<div style="padding:40px;font:15px/1.8 sans-serif;color:#e8f1f8;background:#0b121c;height:100%">' +
+        '<h2 style="color:#ff5d6c">资源加载失败</h2>' +
+        '<p>没有找到 <code>vendor/three.min.js</code> 或 <code>js/*.js</code>。' +
+        '请确认部署到 GitHub Pages 时把整个项目目录（index.html、css、js、vendor）一起上传，且文件名大小写一致。</p></div>';
+      return;
+    }
     const cfg = FPV.loadConfig();
     const canvas = document.getElementById('viewport');
     let ui = null;
