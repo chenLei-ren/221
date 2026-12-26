@@ -69,12 +69,12 @@
           }
         },
         gamepad: {
-          label: '游戏手柄 (Mode 2)',
+          label: '游戏手柄 (Mode 2 · 左油门偏航)',
           mapping: {
             throttle: { source: 'axis', index: 1, invert: true },
-            yaw: { source: 'axis', index: 2, invert: false },
+            yaw: { source: 'axis', index: 0, invert: false },
             pitch: { source: 'axis', index: 3, invert: true },
-            roll: { source: 'axis', index: 0, invert: false }
+            roll: { source: 'axis', index: 2, invert: false }
           },
           functions: {
             arm: { source: 'button', index: 0 },
@@ -177,7 +177,16 @@
     const cfg = defaultConfig();
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) deepMerge(cfg, JSON.parse(raw));
+      if (raw) {
+        const saved = JSON.parse(raw);
+        deepMerge(cfg, saved);
+        // 迁移旧版默认：左摇杆油门+横滚 -> 标准 Mode 2（左油门+偏航，右俯仰+横滚）
+        const gm = cfg.profiles.gamepad.mapping;
+        if (gm.throttle.index === 1 && gm.yaw.index === 2 && gm.pitch.index === 3 && gm.roll.index === 0) {
+          cfg.profiles.gamepad.mapping = defaultConfig().profiles.gamepad.mapping;
+          cfg.profiles.gamepad.label = defaultConfig().profiles.gamepad.label;
+        }
+      }
     } catch (e) {
       console.warn('读取本地配置失败，使用默认配置', e);
     }

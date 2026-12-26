@@ -304,7 +304,8 @@
       }
 
       this._sec(body, '遥控器串口接收机（WebSerial）');
-      this._note(body, '将 ELRS / Crossfire / SBUS / IBUS 接收机通过 USB-TTL 接到电脑，选择协议并连接。需桌面版 Chrome/Edge + HTTPS（GitHub Pages 可用）或 localhost；SBUS 需硬件反相器。');
+      this._note(body, '⚠ 这里只接「串口接收机」：ELRS / Crossfire / SBUS / IBUS 接收机经 USB-TTL 模块连电脑，且 Windows 设备管理器里能看到 COM 口（需安装 CH340 / CP210x / FTDI 驱动）。如果你的手柄或遥控器是用 USB 线直接插电脑的，请按一下设备按键后使用上方设备列表，不要点此处的串口连接。');
+      this._note(body, '协议与波特率：CRSF 420000、SBUS 100000（需硬件反相）、IBUS 115200，不确定可选「自动识别」。需桌面版 Chrome/Edge + HTTPS（GitHub Pages 可用）或 localhost；其他软件占用 COM 口时请先关闭。');
       if (!navigator.serial) {
         this._note(body, '⚠ 当前环境不支持 WebSerial（非 localhost 或非 Chromium 浏览器）。可先用「遥控器 USB 摇杆」或「虚拟遥控器」体验。');
       }
@@ -326,7 +327,7 @@
       row2.appendChild(selBaud);
       body.appendChild(row2);
       const br = el('div', 'btn-row');
-      br.appendChild(this._btn(this.input.serial.port ? '断开串口' : '连接串口接收机',
+      br.appendChild(this._btn(this.input.serial.port ? '断开串口' : '连接串口接收机（USB-TTL）',
         this.input.serial.port ? 'btn-danger' : 'btn-accent', async () => {
           if (this.input.serial.port) await this.input.disconnectSerial();
           else await this.input.connectSerial(selProto.value, Number(selBaud.value));
@@ -379,7 +380,12 @@
       const presetRow = el('div', 'preset-row');
       presetRow.appendChild(el('label', '', '快速预设'));
       const presets = document.createElement('select');
-      const options = key === 'gamepad' ? [['', '选择预设…'], ['mode2', 'Mode 2（左油门/右俯仰）'], ['mode3', 'Mode 3'], ['mode4', 'Mode 4']]
+      const options = key === 'gamepad' ? [
+        ['', '选择预设…'],
+        ['mode2', 'Mode 2（左油门+偏航，右俯仰+横滚）'],
+        ['mode3', 'Mode 3（左油门+横滚，右俯仰+偏航）'],
+        ['mode4', 'Mode 4（右油门+偏航，左俯仰+横滚）']
+      ]
         : key === 'rc-usb' ? [['', '选择预设…'], ['aetr', 'AETR（CH1横滚 CH2俯仰 CH3油门 CH4偏航）'], ['etaR', 'ETA R（CH1油门 CH2偏航 CH3俯仰 CH4横滚）']]
           : [['', '选择预设…'], ['default', '恢复当前设备默认映射']];
       options.forEach(([v, t]) => { const o = el('option', '', t); o.value = v; presets.appendChild(o); });

@@ -209,7 +209,7 @@
         label: '遥控器 · 串口接收机',
         detail: serialOk
           ? `已连接 ${this.serial.protocol.toUpperCase()} · ${this.serial.frameCount} 帧`
-          : (navigator.serial ? '未连接 · 点击右侧「连接串口」' : '当前浏览器不支持 WebSerial（需桌面 Chrome/Edge + HTTPS 或 localhost）'),
+          : (navigator.serial ? '未连接 · 仅用于 USB-TTL 串口接收机' : '当前浏览器不支持 WebSerial（需桌面 Chrome/Edge + HTTPS 或 localhost）'),
         connected: serialOk,
         status: serialOk ? 'ok' : 'idle'
       });
@@ -321,7 +321,9 @@
         this.selectDevice('rc-serial');
         return true;
       } catch (e) {
-        const msg = e && e.name === 'NotFoundError' ? '已取消串口选择' : '串口连接失败：' + (e && e.message ? e.message : e);
+        const msg = e && e.name === 'NotFoundError'
+          ? '未找到兼容的串口设备：串口连接仅适用于「ELRS/Crossfire/SBUS/IBUS 接收机 + USB-TTL 模块」（设备管理器中可见 COM 口，需装 CH340/CP210x/FTDI 驱动）。如果用游戏手柄或遥控器 USB 摇杆，请直接按一下设备按键，使用上方设备列表即可，无需串口'
+          : '串口连接失败：' + (e && e.message ? e.message : e);
         this._alert('serial', 'error', msg);
         return false;
       }
@@ -649,17 +651,17 @@
       const def = FPV.defaultConfig().profiles[profileKey];
       const map = JSON.parse(JSON.stringify(def.mapping));
       if (preset === 'mode2' && profileKey === 'gamepad') {
-        // 与默认一致
+        // 默认：左摇杆 油门+偏航，右摇杆 俯仰+横滚
       } else if (preset === 'mode3' && profileKey === 'gamepad') {
-        map.throttle = { source: 'axis', index: 1, invert: false };
-        map.yaw = { source: 'axis', index: 0, invert: false };
+        map.throttle = { source: 'axis', index: 1, invert: true };
+        map.yaw = { source: 'axis', index: 2, invert: false };
         map.pitch = { source: 'axis', index: 3, invert: true };
-        map.roll = { source: 'axis', index: 2, invert: false };
+        map.roll = { source: 'axis', index: 0, invert: false };
       } else if (preset === 'mode4' && profileKey === 'gamepad') {
         map.throttle = { source: 'axis', index: 3, invert: true };
-        map.yaw = { source: 'axis', index: 0, invert: false };
+        map.yaw = { source: 'axis', index: 2, invert: false };
         map.pitch = { source: 'axis', index: 1, invert: true };
-        map.roll = { source: 'axis', index: 2, invert: false };
+        map.roll = { source: 'axis', index: 0, invert: false };
       } else if (preset === 'aetr' && profileKey === 'rc-usb') {
         // CH1=横滚 CH2=俯仰 CH3=油门 CH4=偏航
       } else if (preset === 'etaR' && profileKey === 'rc-usb') {
