@@ -36,6 +36,16 @@
       this.nextGateIndex = 0;
       this.sceneKey = 'training';
       this.sceneDef = null;
+      this.mixer = null;
+      this.modelLoader = null;
+      if (T.GLTFLoader) {
+        this.modelLoader = new T.GLTFLoader();
+        if (T.DRACOLoader) {
+          const draco = new T.DRACOLoader();
+          draco.setDecoderPath('vendor/draco/');
+          this.modelLoader.setDRACOLoader(draco);
+        }
+      }
 
       this._buildLights();
       this._buildDrone();
@@ -105,6 +115,7 @@
       this.customProps = [];
       this.colliders = [];
       this.gates = [];
+      this.mixer = null;
       this.sceneKey = def.key;
       this.sceneDef = def;
       this.cfg.sceneKey = def.key;
@@ -129,6 +140,56 @@
 
     add(obj) { this.envGroup.add(obj); return obj; }
     addCollider(c) { this.colliders.push(c); return c; }
+
+    /* 异步加载内置 GLB 场景（支持 Draco 与动画），切换场景后自动作废 */
+    loadGLBScene(url, targetSize, onLoad, onError) {
+      if (!this.modelLoader) {
+        if (onError) onError(new Error('GLTFLoader 未加载'));
+        return;
+      }
+      const key = this.sceneKey;
+      this.modelLoader.load(url, (gltf) => {
+        if (this.sceneKey !== key) return;
+        const root = gltf.scene;
+        const box = new T.Box3().setFromObject(root);
+        const size = box.getSize(new T.Vector3());
+        const maxDim = Math.max(size.x, size.y, size.z) || 1;
+        const s = (targetSize || 50) / maxDim;
+        root.scale.setScalar(s);
+        const b2 = new T.Box3().setFromObject(root);
+        const c2 = b2.getCenter(new T.Vector3());
+        root.position.x -= c2.x;
+        root.position.z -= c2.z;
+        root.position.y -= b2.min.y;
+        root.updateMatrixWorld(true);
+        this.envGroup.add(root);
+        if (gltf.animations && gltf.animations.length) {
+          this.mixer = new T.AnimationMixer(root);
+          this.mixer.clipAction(gltf.animations[0]).play();
+        }
+        if (onLoad) onLoad(gltf, root);
+      }, undefined, (err) => { if (onError) onError(err); });
+    }
+
+    /* 为加载后的模型添加碰撞体，自动避让赛道门通道 */
+    addModelColliders(root, label) {
+      root.updateMatrixWorld(true);
+      root.traverse(o => {
+        if (!o.isMesh || !o.geometry) return;
+        const box = new T.Box3().setFromObject(o);
+        const size = box.getSize(new T.Vector3());
+        if (Math.max(size.x, size.y, size.z) < 1.2) return;
+        if (this.gates.some(g => this._boxIntersectsGate(box, g))) return;
+        this.colliders.push({ type: 'box', label: label || '场景建筑', min: box.min.clone(), max: box.max.clone() });
+      });
+    }
+
+    _boxIntersectsGate(box, gate) {
+      const pad = 1.2;
+      const min = new T.Vector3(gate.center.x - gate.width / 2 - pad, gate.center.y - gate.height / 2 - pad, gate.center.z - gate.width / 2 - pad);
+      const max = new T.Vector3(gate.center.x + gate.width / 2 + pad, gate.center.y + gate.height / 2 + pad, gate.center.z + gate.width / 2 + pad);
+      return box.min.x < max.x && box.max.x > min.x && box.min.y < max.y && box.max.y > min.y && box.min.z < max.z && box.max.z > min.z;
+    }
 
     addGate(d, i) {
       const group = new T.Group();
@@ -372,6 +433,7 @@
         this.propHubs[i].rotation.y += (i % 2 ? -1 : 1) * spin;
         this.propHubs[i].material.opacity = 0.18 + physics.motorSpin * 0.55;
       }
+      if (this.mixer) this.mixer.update(dt);
       if (this.shake > 0) this.shake = Math.max(0, this.shake - dt * 2.2);
       if (this.cfg.cameraMode === 'fpv') {
         this.camera.position.copy(this.fpvCamera.getWorldPosition(new T.Vector3()));

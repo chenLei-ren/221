@@ -18,6 +18,7 @@
     const canvas = document.getElementById('viewport');
     let ui = null;
     let paused = false;
+    let hasSession = false;
     const pendingAlerts = [];
 
     const initialScene = (FPV.SCENES && (FPV.SCENES[cfg.sceneKey] || FPV.SCENES.training)) || null;
@@ -29,7 +30,7 @@
         else pendingAlerts.push([key, level, message]);
       },
       onFunction: (fn) => {
-        if (ui && ui.captureHandler) return; // 正在录制按键时屏蔽飞行动作
+        if (ui && (ui.captureHandler || ui.isMainMenuOpen())) return; // 录制按键或主菜单时屏蔽飞行动作
         if (actions[fn]) actions[fn]();
       },
       onDeviceChange: (dev) => {
@@ -75,6 +76,28 @@
         ui.showEvent('已切换场景：' + def.name, 'success');
         if (ui.isSettingsOpen()) ui.renderSettings();
         return true;
+      },
+      openMenu() {
+        ui.showMainMenu(hasSession);
+        ui.closeSettings();
+      },
+      continueGame() {
+        ui.hideMainMenu();
+      },
+      startGame(sceneKey, mode) {
+        const def = (FPV.SCENES && FPV.SCENES[sceneKey]) || FPV.SCENES.training;
+        cfg.sceneKey = def.key;
+        cfg.gameMode = mode === 'free' ? 'free' : 'practice';
+        if (world.sceneKey !== def.key) world.loadScene(def.key);
+        physics.defaultSpawn = def.spawn;
+        race.setMode(cfg.gameMode);
+        resetFlight();
+        FPV.saveConfig(cfg);
+        ui.hideMainMenu();
+        ui.closeSettings();
+        hasSession = true;
+        race.sound.ensure();
+        ui.showEvent(`开始飞行：${def.name} · ${cfg.gameMode === 'free' ? '自由模式' : '练习模式'}`, 'success');
       }
     };
 
@@ -88,12 +111,12 @@
     if (models) models.ui = ui;
     pendingAlerts.forEach(a => ui.showAlert(a[0], a[1], a[2]));
     pendingAlerts.length = 0;
+    ui.showMainMenu(false);
 
     function resetFlight() {
       physics.reset();
       input.keyboardThrottle = 0;
       race.reset(false);
-      world.setNextGate(race.nextGate);
       ui.showEvent('已重置到起降点 · 按解锁键重新起飞', 'info');
     }
 
@@ -121,7 +144,7 @@
       last = now;
       fps += (1 / Math.max(dt, 0.001) - fps) * 0.08;
 
-      if (!paused) {
+      if (!paused && !ui.isMainMenuOpen()) {
         acc += dt;
         const cmd = input.commands;
         let iterations = 0;
@@ -134,7 +157,9 @@
           if (hit) {
             physics.pos.addScaledVector(hit.normal, hit.penetration + 0.002);
             const approach = -physics.vel.dot(hit.normal);
-            if (approach > 0) physics.applyCollision(hit.normal, 0.22, approach);
+            const isTop = hit.normal.y > 0.7;
+            if (approach > 0) physics.applyCollision(hit.normal, isTop ? 0.02 : 0.22, approach);
+            if (isTop && approach < 3) physics.onGround = true;
             if (approach > impact) impact = approach;
           }
           if (impact > 1.1 && now - lastCollisionTime > 320) {

@@ -78,13 +78,22 @@
       this.cb = callbacks || {};
       this.sound = new SoundEngine();
       this.sound.setEnabled(config.soundEnabled);
+      this.mode = config.gameMode === 'free' ? 'free' : 'practice';
+      this.freeTime = 0;
       this.reset(true);
+    }
+
+    setMode(mode) {
+      this.mode = mode === 'free' ? 'free' : 'practice';
+      this.cfg.gameMode = this.mode;
+      this.reset(false);
     }
 
     reset(clearBest) {
       this.running = false;
       this.startTime = 0;
       this.elapsed = 0;
+      this.freeTime = 0;
       this.lap = 0;
       this.nextGate = 1;        // 从 G1 开始，回到 G0（起终点）完成一圈
       this.lastGate = 0;
@@ -97,7 +106,7 @@
       this.lastEventTime = 0;
       this.lastCollisionLabel = '';
       if (clearBest) this.bestLap = null;
-      this.world.setNextGate(this.nextGate);
+      this.world.setNextGate(this.mode === 'free' ? -1 : this.nextGate);
     }
 
     startTimer() {
@@ -144,10 +153,26 @@
     }
 
     update(dt, prevPos, telemetry) {
-      if (this.running) this.elapsed = performance.now() - this.startTime;
       this.flash = Math.max(0, this.flash - dt * 2.0);
       this.gateFlash = Math.max(0, this.gateFlash - dt * 2.4);
       this.sound.updateMotor(telemetry.throttle, telemetry.armed);
+
+      // 自由模式：只累计飞行时长，任意门均可自由穿越，不计时不计圈
+      if (this.mode === 'free') {
+        if (telemetry.armed && !telemetry.onGround) this.freeTime += dt * 1000;
+        this.elapsed = this.freeTime;
+        for (const g of this.world.gates) {
+          if (this.world.checkGateCrossing(prevPos, this.physics.pos, g)) {
+            this.gateFlash = 0.6;
+            this.sound.gate();
+            this.notify(`自由穿越 ${g.name}`, 'info');
+            break;
+          }
+        }
+        return;
+      }
+
+      if (this.running) this.elapsed = performance.now() - this.startTime;
 
       // 计时启动：解锁后第一次给油门
       if (!this.running && telemetry.armed && telemetry.throttle > 0.08) this.startTimer();
@@ -184,6 +209,7 @@
 
     getState() {
       return {
+        mode: this.mode,
         running: this.running,
         elapsed: this.elapsed,
         lap: this.lap,

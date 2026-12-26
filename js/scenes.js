@@ -337,5 +337,195 @@
     }
   };
 
-  FPV.SCENES = { training, stonehenge };
+  /* ---------- 场景 3：霓虹天际线（真实 CC0 上海夜景全景 + 屋顶赛道） ---------- */
+  function windowTexture() {
+    return canvasTex(512, (ctx, s) => {
+      ctx.fillStyle = '#111a2b'; ctx.fillRect(0, 0, s, s);
+      const rnd = seeded(4242);
+      const cols = ['#ffe6a3', '#8cefff', '#ff8fd0', '#c5e8ff', '#ffd08a'];
+      for (let y = 12; y < s; y += 24) {
+        for (let x = 12; x < s; x += 28) {
+          const lit = rnd();
+          if (lit > 0.42) {
+            ctx.fillStyle = cols[Math.floor(rnd() * cols.length)];
+            ctx.globalAlpha = 0.45 + rnd() * 0.5;
+            ctx.fillRect(x, y, 16, 12);
+          } else {
+            ctx.fillStyle = '#0b1220';
+            ctx.globalAlpha = 0.8;
+            ctx.fillRect(x, y, 16, 12);
+          }
+        }
+      }
+      ctx.globalAlpha = 1;
+    });
+  }
+
+  const neonCity = {
+    key: 'neonCity',
+    name: '霓虹天际线',
+    desc: '真实上海外滩夜景全景（CC0）下的摩天楼屋顶赛道，穿越霓虹天桥与发光门。',
+    credit: '天空全景：Shanghai Bund by Poly Haven（CC0，https://polyhaven.com/a/shanghai_bund）',
+    spawn: { x: 0, y: 6.12, z: 16 },
+    atmosphere: {
+      bg: 0x0a1020, fog: 0.0045,
+      hemi: [0x6d9bff, 0x1b1430, 0.75], dir: [0xffc99a, 0.85, -30, 40, -20], fill: [0x49e5ff, 0.55, 28, 22, 26]
+    },
+    gates: [
+      { name: '起终点', x: 0, z: 12, y: 9.0, w: 5.6, h: 3.6, yaw: 0 },
+      { name: 'G1', x: 0, z: -6, y: 8.0, w: 5.2, h: 3.6, yaw: 0 },
+      { name: 'G2', x: -16, z: -20, y: 10.0, w: 5.0, h: 3.4, yaw: -0.7 },
+      { name: 'G3', x: -26, z: 0, y: 6.5, w: 5.0, h: 3.4, yaw: Math.PI / 2 },
+      { name: 'G4', x: -14, z: 16, y: 11.0, w: 5.0, h: 3.4, yaw: 2.4 },
+      { name: 'G5', x: 8, z: 22, y: 7.5, w: 5.0, h: 3.4, yaw: Math.PI / 2 },
+      { name: 'G6', x: 16, z: 16, y: 9.0, w: 5.0, h: 3.4, yaw: 0 }
+    ],
+    build(world) {
+      const rnd = seeded(8818);
+      // 真实 CC0 夜景全景作为天空
+      const sky = new T.TextureLoader().load('assets/shanghai_bund_night.jpg');
+      sky.mapping = T.EquirectangularReflectionMapping;
+      sky.encoding = T.sRGBEncoding;
+      world.scene.background = sky;
+      world.scene.fog = new T.FogExp2(0x0b1022, 0.0042);
+
+      const winTex = windowTexture();
+      const facadeMat = new T.MeshStandardMaterial({ map: winTex, roughness: 0.55, metalness: 0.3 });
+      const darkMat = new T.MeshStandardMaterial({ color: 0x182235, roughness: 0.7, metalness: 0.35 });
+      const roadMat = new T.MeshStandardMaterial({ color: 0x0e1626, roughness: 0.35, metalness: 0.45 });
+      const cyanMat = new T.MeshBasicMaterial({ color: 0x2ef2ff });
+      const pinkMat = new T.MeshBasicMaterial({ color: 0xff4db8 });
+      const amberMat = new T.MeshBasicMaterial({ color: 0xffc857 });
+
+      // 城市地面（湿滑深色）
+      const ground = new T.Mesh(new T.PlaneGeometry(180, 180), roadMat);
+      ground.rotation.x = -Math.PI / 2;
+      world.add(ground);
+      // 街道发光线
+      for (let i = -70; i <= 70; i += 14) {
+        const line = new T.Mesh(new T.PlaneGeometry(0.12, 150), i % 28 === 0 ? cyanMat : pinkMat);
+        line.rotation.x = -Math.PI / 2; line.position.set(i, 0.015, 0);
+        world.add(line);
+        const line2 = line.clone(); line2.rotation.z = Math.PI / 2; line2.position.set(0, 0.015, i);
+        world.add(line2);
+      }
+
+      // 起降屋顶平台（顶面 y=6）
+      addBox(world, 11, 6, 11, 0, 3, 16, darkMat, '起降楼顶', true);
+      const pad = new T.Mesh(new T.CircleGeometry(2.5, 40),
+        new T.MeshStandardMaterial({ map: padTexture(), roughness: 0.8, side: T.DoubleSide }));
+      pad.rotation.x = -Math.PI / 2; pad.position.set(0, 6.02, 16);
+      world.add(pad);
+      addBox(world, 11.2, 0.16, 11.2, 0, 6.08, 16, cyanMat, '', false);
+
+      // 摩天楼群（自动避开赛道中心线）
+      const spots = [
+        [-12,-18,10,22,11],[12,-18,11,26,11],[-30,-24,12,18,12],[30,-24,12,24,12],
+        [-38,0,11,30,11],[38,0,12,28,12],[-30,24,11,20,11],[30,24,11,22,11],
+        [0,-34,14,16,12],[-15,32,10,15,10],[22,32,12,18,11],[-22,4,9,14,9],[22,4,9,16,9],
+        [-48,-40,14,26,14],[48,-40,14,24,14],[-48,36,14,22,14],[48,36,14,26,14]
+      ];
+      for (const [x, z, w, h, d] of spots) {
+        if (nearTrack(world, x, z, Math.max(w, d) / 2 + 2.5)) continue;
+        addBox(world, w, h, d, x, h / 2, z, facadeMat, '摩天楼', true);
+        addBox(world, w + 0.2, 0.3, d + 0.2, x, h, z, rnd() > 0.5 ? cyanMat : pinkMat, '', false);
+        // 楼顶设备
+        addBox(world, w * 0.3, 1.2, d * 0.3, x, h + 0.6, z, darkMat, '楼顶设备', true);
+        // 天线
+        const mast = new T.Mesh(new T.CylinderGeometry(0.08, 0.12, 5, 8), darkMat);
+        mast.position.set(x + w * 0.3, h + 2.5, z - d * 0.3);
+        world.add(mast);
+      }
+
+      // 霓虹天桥（G1 上方的跨街结构，可从下方穿过或上方飞越）
+      addBox(world, 18, 1.0, 2.2, 0, 12.0, -6, darkMat, '霓虹天桥', true);
+      addBox(world, 18.2, 0.14, 2.4, 0, 11.45, -6, cyanMat, '', false);
+      addBox(world, 18.2, 0.14, 2.4, 0, 12.55, -6, pinkMat, '', false);
+      for (const sx of [-1, 1]) addBox(world, 1.0, 12, 1.0, sx * 8.5, 6, -6, darkMat, '天桥支柱', true);
+
+      // 空中浮台（穿梭平台）
+      [[-16, -20, 4.8], [-14, 16, 7.5], [16, 16, 5.0], [8, 22, 3.5]].forEach(([x, z, h]) => {
+        addBox(world, 7.5, 0.5, 5.5, x, h, z, darkMat, '空中平台', true);
+        addBox(world, 7.7, 0.12, 5.7, x, h + 0.28, z, amberMat, '', false);
+      });
+
+      // 全息广告牌障碍
+      [[-7, 4, 6, 3.5, pinkMat], [9, -9, 5, 3, cyanMat], [-20, 8, 6, 3.2, amberMat]].forEach(([x, z, w, h, mat]) => {
+        addBox(world, w, h, 0.25, x, 5 + h / 2, z, mat, '霓虹广告牌', true);
+        addBox(world, 0.2, 5, 0.2, x, 2.5, z, darkMat, '', false);
+      });
+
+      // 外围边界（光墙）
+      const B = 62;
+      [
+        { x: 0, z: -B, w: B * 2, d: 0.8 }, { x: 0, z: B, w: B * 2, d: 0.8 },
+        { x: -B, z: 0, w: 0.8, d: B * 2 }, { x: B, z: 0, w: 0.8, d: B * 2 }
+      ].forEach(s => addBox(world, s.w, 18, s.d, s.x, 9, s.z, darkMat, '城市边界', true));
+    }
+  };
+
+  /* ---------- 场景 4：真实 3D 场景「Littlest Tokyo」 ---------- */
+  const littlestTokyo = {
+    key: 'littlestTokyo',
+    name: '迷你东京 3D',
+    desc: '真实 3D 模型：Glen Fox 的 Littlest Tokyo 微缩街景（含行走巨兽动画），浮台起飞环绕城市竞速。',
+    credit: 'Littlest Tokyo by Glen Fox (glenatron), CC BY 4.0 · https://sketchfab.com/3d-models/littlest-tokyo-94b24a60dc1b48248de50bf087c0f042',
+    spawn: { x: 0, y: 16.09, z: 34.5 },
+    atmosphere: {
+      bg: 0x1a1b2e, fog: 0.004,
+      hemi: [0xbfc8ff, 0x2a2438, 0.85], dir: [0xffd6a8, 1.2, 30, 46, 24], fill: [0x7cc8ff, 0.45, -30, 20, -26]
+    },
+    gates: [
+      { name: '起终点', x: 0, z: 26, y: 18.0, w: 5.6, h: 3.6, yaw: 0 },
+      { name: 'G1', x: -18, z: -6, y: 16.0, w: 5.2, h: 3.6, yaw: -0.4 },
+      { name: 'G2', x: -30, z: -24, y: 20.0, w: 5.0, h: 3.4, yaw: -0.7 },
+      { name: 'G3', x: -34, z: 4, y: 14.0, w: 5.0, h: 3.4, yaw: Math.PI / 2 },
+      { name: 'G4', x: -20, z: 26, y: 22.0, w: 5.0, h: 3.4, yaw: 2.4 },
+      { name: 'G5', x: 10, z: 34, y: 16.0, w: 5.0, h: 3.4, yaw: Math.PI / 2 },
+      { name: 'G6', x: 26, z: 28, y: 20.0, w: 5.0, h: 3.4, yaw: 0.2 }
+    ],
+    build(world) {
+      const darkMat = new T.MeshStandardMaterial({ color: 0x18202e, roughness: 0.8, metalness: 0.2 });
+      const padMat = new T.MeshStandardMaterial({ color: 0x24344a, roughness: 0.6, metalness: 0.4 });
+      const cyanMat = new T.MeshBasicMaterial({ color: 0x2ef2ff });
+      const ground = new T.Mesh(new T.PlaneGeometry(180, 180),
+        new T.MeshStandardMaterial({ color: 0x0f1622, roughness: 0.95 }));
+      ground.rotation.x = -Math.PI / 2;
+      world.add(ground);
+
+      // 城市外侧空中起降浮台（顶面 y=16）
+      addBox(world, 7, 0.5, 7, 0, 15.75, 32, padMat, '起降浮台', true);
+      addBox(world, 0.12, 0.12, 7, -3.5, 16.02, 32, cyanMat, '', false);
+      addBox(world, 0.12, 0.12, 7, 3.5, 16.02, 32, cyanMat, '', false);
+      const pad = new T.Mesh(new T.CircleGeometry(2.2, 40),
+        new T.MeshStandardMaterial({ map: padTexture(), roughness: 0.8, side: T.DoubleSide }));
+      pad.rotation.x = -Math.PI / 2; pad.position.set(0, 16.02, 32);
+      world.add(pad);
+      addBox(world, 0.6, 16, 0.6, -3, 8, 32, darkMat, '浮台支柱', true);
+      addBox(world, 0.6, 16, 0.6, 3, 8, 32, darkMat, '浮台支柱', true);
+
+      // 赛道引导浮标（自动避让赛道路径）
+      const beaconMat = new T.MeshBasicMaterial({ color: 0xffc857 });
+      [[-12, 10], [-28, -14], [-40, 12], [-10, 36], [22, 36]].forEach(([x, z]) => {
+        if (nearTrack(world, x, z, 3.0)) return;
+        addCylinder(world, 0.2, 0.28, 16, x, z, darkMat, '赛道浮标柱', true);
+        const cap = new T.Mesh(new T.CylinderGeometry(0.34, 0.34, 0.25, 10), beaconMat);
+        cap.position.set(x, 16.1, z);
+        world.add(cap);
+      });
+
+      // 真实 GLB 场景（Draco 压缩 + 内置动画）
+      world.loadGLBScene('assets/LittlestTokyo.glb', 36, (gltf, root) => {
+        world.addModelColliders(root, '东京建筑');
+        if (FPV.app && FPV.app.ui) FPV.app.ui.showEvent('已载入真实 3D 场景：Littlest Tokyo', 'success');
+      }, (err) => {
+        if (FPV.app && FPV.app.ui) {
+          FPV.app.ui.showAlert('tokyo-load', 'error',
+            '无法加载 assets/LittlestTokyo.glb：' + (err && err.message ? err.message : '文件缺失，请确认 assets 目录已上传'));
+        }
+      });
+    }
+  };
+
+  FPV.SCENES = { training, stonehenge, neonCity, littlestTokyo };
 })(window);

@@ -27,12 +27,101 @@
       this.alertEls = new Map();
       this.captureHandler = null;
       this.toastTimer = null;
+      this.menuScene = this.cfg.sceneKey || 'training';
+      this.menuMode = this.cfg.gameMode || 'practice';
+      this._buildMainMenu();
       this._buildChBars();
       this._buildGateDots();
       this._bindStatic();
       this._initVirtualRC();
       this.renderSettings();
     }
+
+    /* ---------- 主菜单 ---------- */
+    _buildMainMenu() {
+      const root = $('main-menu');
+      root.innerHTML = '';
+      const card = el('div', 'menu-card');
+      const head = el('div', 'menu-head');
+      head.appendChild(el('div', 'menu-logo', '◈'));
+      head.appendChild(el('h1', '', 'FPV 穿越机模拟器'));
+      head.appendChild(el('p', '', '选择地图与飞行模式，开始你的穿越训练'));
+      card.appendChild(head);
+
+      card.appendChild(el('div', 'menu-section-title', '① 选择地图'));
+      const maps = el('div', 'menu-maps');
+      maps.id = 'menu-maps';
+      card.appendChild(maps);
+
+      card.appendChild(el('div', 'menu-section-title', '② 选择模式'));
+      const modes = el('div', 'menu-modes');
+      modes.id = 'menu-modes';
+      card.appendChild(modes);
+
+      const controls = el('div', 'menu-controls');
+      controls.innerHTML = '<b>默认操控</b>：Space 解锁 · W/S 油门 · ↑↓ 俯仰 · ←→ 横滚 · A/D 偏航 · M 自稳/手动 · V 视角 · R 重置（可在设置中切换手柄/遥控器并自定义映射）';
+      card.appendChild(controls);
+
+      const actions = el('div', 'menu-actions');
+      const btnContinue = this._btn('继续当前飞行', '', () => this.actions.continueGame());
+      btnContinue.id = 'menu-continue';
+      btnContinue.classList.add('hidden');
+      const btnStart = this._btn('开始飞行', 'btn-accent btn-lg', () => this.actions.startGame(this.menuScene, this.menuMode));
+      btnStart.id = 'menu-start';
+      actions.appendChild(btnContinue);
+      actions.appendChild(btnStart);
+      card.appendChild(actions);
+      root.appendChild(card);
+      this._renderMenuOptions();
+    }
+
+    _renderMenuOptions() {
+      const defs = FPV.SCENES || {};
+      const maps = $('menu-maps');
+      maps.innerHTML = '';
+      Object.keys(defs).forEach((key, i) => {
+        const d = defs[key];
+        const item = el('div', 'menu-map' + (this.menuScene === key ? ' selected' : ''));
+        item.appendChild(el('span', 'menu-map-num', String(i + 1).padStart(2, '0')));
+        const info = el('div', 'menu-map-info');
+        info.appendChild(el('b', '', d.name));
+        info.appendChild(el('small', '', d.desc));
+        item.appendChild(info);
+        if (this.menuScene === key) item.appendChild(el('span', 'menu-check', '✓'));
+        item.addEventListener('click', () => { this.menuScene = key; this._renderMenuOptions(); });
+        maps.appendChild(item);
+      });
+
+      const modeDefs = [
+        { key: 'practice', title: '练习模式', tag: 'RACE / TIMED', desc: '按 G1→G6→FINISH 顺序计时计圈，记录最快单圈与碰撞统计，适合刷成绩。' },
+        { key: 'free', title: '自由模式', tag: 'FREE FLY', desc: '不计时、不限制门序，仅记录飞行时长与碰撞；随意探索地图与练习手感。' }
+      ];
+      const modes = $('menu-modes');
+      modes.innerHTML = '';
+      modeDefs.forEach(m => {
+        const item = el('div', 'menu-mode' + (this.menuMode === m.key ? ' selected' : ''));
+        const info = el('div', 'menu-map-info');
+        const t = el('b', '', m.title);
+        t.appendChild(el('em', '', m.tag));
+        info.appendChild(t);
+        info.appendChild(el('small', '', m.desc));
+        item.appendChild(info);
+        if (this.menuMode === m.key) item.appendChild(el('span', 'menu-check', '✓'));
+        item.addEventListener('click', () => { this.menuMode = m.key; this._renderMenuOptions(); });
+        modes.appendChild(item);
+      });
+    }
+
+    showMainMenu(hasSession) {
+      this.menuScene = this.world.sceneKey || this.cfg.sceneKey || 'training';
+      this.menuMode = this.race.getState().mode || 'practice';
+      this._renderMenuOptions();
+      $('menu-continue').classList.toggle('hidden', !hasSession);
+      $('main-menu').classList.remove('hidden');
+    }
+
+    hideMainMenu() { $('main-menu').classList.add('hidden'); }
+    isMainMenuOpen() { return !$('main-menu').classList.contains('hidden'); }
 
     _buildChBars() {
       const box = $('ch-bars');
@@ -69,6 +158,7 @@
       $('btn-arm').addEventListener('click', () => this.actions.arm());
       $('btn-reset').addEventListener('click', () => this.actions.reset());
       $('btn-settings').addEventListener('click', () => this.toggleSettings());
+      $('btn-menu').addEventListener('click', () => this.actions.openMenu());
       $('btn-close-settings').addEventListener('click', () => this.closeSettings());
       $('btn-quick-cal').addEventListener('click', () => {
         if (this.input.calibrateCenter()) this.saveConfig();
@@ -145,10 +235,18 @@
       $('m-roll').textContent = t.roll.toFixed(1);
       $('m-throttle').textContent = Math.round(t.throttle * 100);
       $('m-collisions').textContent = r.collisions;
+      const isFree = r.mode === 'free';
       $('m-timer').textContent = this.race.format(r.elapsed);
-      $('m-lap').textContent = r.lap;
-      $('m-best').textContent = this.race.format(r.bestLap);
-      $('m-next-gate').textContent = r.nextGateName;
+      $('m-lap').textContent = isFree ? '—' : r.lap;
+      $('m-best').textContent = isFree ? '—' : this.race.format(r.bestLap);
+      $('m-next-gate').textContent = isFree ? '自由' : r.nextGateName;
+      $('race-title').textContent = isFree ? '自由飞行' : '赛道计时';
+      $('race-tag').textContent = isFree ? 'FREE' : 'RACE';
+      $('race-hint').innerHTML = isFree
+        ? '自由模式：不计时、不限门序，可任意穿越赛道门'
+        : '依次穿过绿色高亮门，回到 <b>FINISH</b> 门完成一圈';
+      $('chip-game-mode').textContent = isFree ? '自由模式' : '练习模式';
+      $('chip-game-mode').className = 'chip ' + (isFree ? 'chip-warn' : 'chip-ok');
       $('chip-fps').textContent = Math.round(fps) + ' FPS';
 
       const gEl = $('m-ground');
@@ -176,7 +274,9 @@
 
       // 门进度点
       for (let i = 0; i < this.gateDots.length; i++) {
-        this.gateDots[i].className = i === r.nextGate ? 'next' : (i === 0 || i < r.nextGate ? 'done' : '');
+        this.gateDots[i].className = isFree
+          ? (i === 0 ? 'done' : '')
+          : (i === r.nextGate ? 'next' : (i === 0 || i < r.nextGate ? 'done' : ''));
       }
 
       // 通道条
@@ -579,6 +679,9 @@
         body.appendChild(card);
       }
       this._note(body, '切换场景会重置无人机与当前计时（最快单圈保留），导入的自定义模型也会被清除。');
+      if (this.world.sceneDef && this.world.sceneDef.credit) {
+        this._note(body, '素材署名：' + this.world.sceneDef.credit);
+      }
       this._note(body, '建议先用「自稳 Angle」熟悉手感，按 M 可切「手动 Acro」；悬停油门约 45%。依次穿过绿色高亮门，最后穿过金色 FINISH 门完成一圈。');
       const r = this.race.getState();
       this._sec(body, '当前成绩');

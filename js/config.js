@@ -20,6 +20,7 @@
     return {
       activeDevice: 'keyboard',
       sceneKey: 'training',
+      gameMode: 'practice',
       cameraMode: 'fpv',
       cameraTilt: 20,      // 度，FPV 相机上仰角
       cameraFov: 100,      // 度
