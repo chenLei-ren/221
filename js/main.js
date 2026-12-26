@@ -20,7 +20,8 @@
     let paused = false;
     const pendingAlerts = [];
 
-    const physics = new FPV.DronePhysics();
+    const initialScene = (FPV.SCENES && (FPV.SCENES[cfg.sceneKey] || FPV.SCENES.training)) || null;
+    const physics = new FPV.DronePhysics(initialScene ? initialScene.spawn : null);
     const world = new FPV.World(canvas, cfg);
     const input = new FPV.InputManager(cfg, {
       onAlert: (key, level, message) => {
@@ -62,10 +63,29 @@
       pause() {
         paused = !paused;
         ui.showEvent(paused ? '仿真已暂停' : '仿真已继续', 'info');
+      },
+      switchScene(key) {
+        const def = FPV.SCENES && FPV.SCENES[key];
+        if (!def) return false;
+        cfg.sceneKey = key;
+        world.loadScene(key);
+        physics.defaultSpawn = def.spawn;
+        resetFlight();
+        FPV.saveConfig(cfg);
+        ui.showEvent('已切换场景：' + def.name, 'success');
+        if (ui.isSettingsOpen()) ui.renderSettings();
+        return true;
       }
     };
 
-    ui = new FPV.UI({ cfg, input, physics, race, world, actions });
+    const models = FPV.ModelManager ? new FPV.ModelManager(world, {
+      ui: null,
+      alert: (key, level, message) => ui ? ui.showAlert(key, level, message) : pendingAlerts.push([key, level, message]),
+      notify: (text, kind) => { if (ui) ui.showEvent(text, kind); }
+    }) : null;
+
+    ui = new FPV.UI({ cfg, input, physics, race, world, models, actions });
+    if (models) models.ui = ui;
     pendingAlerts.forEach(a => ui.showAlert(a[0], a[1], a[2]));
     pendingAlerts.length = 0;
 
@@ -138,7 +158,7 @@
     requestAnimationFrame(frame);
 
     // 暴露给控制台便于调试
-    FPV.app = { cfg, input, physics, world, race, ui, actions, resetFlight };
+    FPV.app = { cfg, input, physics, world, race, ui, models, actions, resetFlight };
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

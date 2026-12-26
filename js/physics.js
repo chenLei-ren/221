@@ -24,7 +24,8 @@
   };
 
   class DronePhysics {
-    constructor() {
+    constructor(spawn) {
+      this.defaultSpawn = spawn || { x: 0, y: 0.12, z: 2.6 };
       this.pos = new T.Vector3();
       this.vel = new T.Vector3();
       this.quat = new T.Quaternion();
@@ -40,7 +41,8 @@
     }
 
     reset(spawn) {
-      this.pos.set(spawn ? spawn.x : 0, spawn ? spawn.y : 0.12, spawn ? spawn.z : 2.6);
+      const s = spawn || this.defaultSpawn;
+      this.pos.set(s.x, s.y, s.z);
       this.vel.set(0, 0, 0);
       this.quat.identity();
       this.omega.set(0, 0, 0);

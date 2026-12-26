@@ -21,6 +21,7 @@
       this.physics = ctx.physics;
       this.race = ctx.race;
       this.world = ctx.world;
+      this.models = ctx.models;
       this.actions = ctx.actions;
       this.activeTab = 'device';
       this.alertEls = new Map();
@@ -168,6 +169,7 @@
       chipArm.textContent = t.crashed ? '已坠毁' : (t.armed ? '已解锁' : '未解锁');
       chipArm.className = 'chip ' + (t.crashed ? 'chip-error' : (t.armed ? 'chip-on' : 'chip-off'));
       $('chip-mode').textContent = t.mode === 'acro' ? '手动 Acro' : '自稳 Angle';
+      $('chip-scene').textContent = '场景：' + (this.world.sceneDef ? this.world.sceneDef.name : '训练场');
       const btnArm = $('btn-arm');
       btnArm.textContent = t.armed ? '上锁电机' : '解锁电机';
       btnArm.className = 'btn btn-accent' + (t.armed ? ' armed' : '');
@@ -228,6 +230,7 @@
       else if (this.activeTab === 'calibration') this._renderCalibrationTab(body);
       else if (this.activeTab === 'sensitivity') this._renderSensitivityTab(body);
       else if (this.activeTab === 'scene') this._renderSceneTab(body);
+      else if (this.activeTab === 'models') this._renderModelTab(body);
     }
 
     _sec(body, title) {
@@ -557,9 +560,26 @@
     }
 
     _renderSceneTab(body) {
-      this._sec(body, '训练场说明');
-      this._note(body, '场地约 90 × 90 米，包含 7 道赛道门（G1~G6 + FINISH 起终点门）、12 根绕桩、5 面障碍墙与 1 座悬空平台。依次穿过绿色高亮门，最后穿过金色 FINISH 门即完成一圈。');
-      this._note(body, '建议先用「手动 Acro」熟悉手感；若难以控制，按 M 切换「自稳 Angle」模式（松杆自动回平）。悬停油门约 45%。');
+      this._sec(body, '选择场景');
+      const defs = FPV.SCENES || {};
+      for (const key of Object.keys(defs)) {
+        const d = defs[key];
+        const active = this.world.sceneKey === key;
+        const card = el('div', 'dev-card' + (active ? ' active' : ''));
+        card.appendChild(el('span', 'dev-dot ' + (active ? '' : 'idle')));
+        const info = el('div', 'dev-info');
+        info.appendChild(el('b', '', d.name));
+        info.appendChild(el('small', '', d.desc));
+        card.appendChild(info);
+        const btn = this._btn(active ? '使用中' : '切换', active ? 'btn-accent' : '', () => {
+          if (this.actions.switchScene(key)) this.renderSettings();
+        });
+        if (active) btn.disabled = true;
+        card.appendChild(btn);
+        body.appendChild(card);
+      }
+      this._note(body, '切换场景会重置无人机与当前计时（最快单圈保留），导入的自定义模型也会被清除。');
+      this._note(body, '建议先用「自稳 Angle」熟悉手感，按 M 可切「手动 Acro」；悬停油门约 45%。依次穿过绿色高亮门，最后穿过金色 FINISH 门完成一圈。');
       const r = this.race.getState();
       this._sec(body, '当前成绩');
       const table = el('table', 'diag-table');
@@ -582,6 +602,74 @@
       }));
       body.appendChild(br2);
       this._note(body, '所有映射、校准与灵敏度设置均自动保存在本地浏览器。');
+    }
+
+    _renderModelTab(body) {
+      const m = this.models;
+      this._sec(body, '自定义 3D 模型（GLB / GLTF）');
+      this._note(body, '支持单文件 .glb（含 Draco 压缩）或 .gltf；可直接把文件拖进画面。Sketchfab 下载：打开模型页 → Download → 选择 glTF/GLB → 登录免费账号下载。模型仅在当前会话生效，不写入本地存储。');
+      const makeFileBtn = (label, target, cls) => {
+        const b = this._btn(label, cls, () => {
+          const inp = document.createElement('input');
+          inp.type = 'file'; inp.accept = '.glb,.gltf';
+          inp.addEventListener('change', () => {
+            const f = inp.files && inp.files[0];
+            if (f && m) m.importFile(f, target);
+          });
+          inp.click();
+        });
+        return b;
+      };
+      const br = el('div', 'btn-row');
+      br.appendChild(makeFileBtn('导入为无人机外观', 'drone', 'btn-accent'));
+      br.appendChild(makeFileBtn('导入为场景摆件', 'prop', ''));
+      body.appendChild(br);
+
+      this._sec(body, '无人机外观');
+      this._note(body, m && m.state.droneName
+        ? '当前模型：' + m.state.droneName + '（FPV 视角自动隐藏，切到追尾视角 V 可查看）'
+        : '当前使用内置穿越机模型；导入后可在追尾视角查看外观。');
+      if (m && m.state.drone) {
+        this._slider(body, '外观缩放', m.state, 'droneScale', 0.3, 3, 0.1, '×', () => m.setDroneTransform(m.state.droneScale, m.state.droneYaw));
+        this._slider(body, '机头朝向补偿', m.state, 'droneYaw', -180, 180, 5, '°', () => m.setDroneTransform(m.state.droneScale, m.state.droneYaw));
+        const b = el('div', 'btn-row');
+        b.appendChild(this._btn('移除外观模型', 'btn-danger', () => m.remove('drone')));
+        body.appendChild(b);
+      }
+
+      this._sec(body, '场景摆件');
+      this._note(body, m && m.state.propName ? '当前摆件：' + m.state.propName : '未导入摆件；建议在追尾视角下调整位置。');
+      if (m && m.state.prop) {
+        this._slider(body, '摆件缩放', m.state, 'propScale', 0.2, 4, 0.1, '×', () => m.setPropTransform(m.state.propScale, m.state.propX, m.state.propZ, m.state.propCollide));
+        this._slider(body, '位置 X', m.state, 'propX', -30, 30, 1, 'm', () => m.setPropTransform(m.state.propScale, m.state.propX, m.state.propZ, m.state.propCollide));
+        this._slider(body, '位置 Z', m.state, 'propZ', -30, 30, 1, 'm', () => m.setPropTransform(m.state.propScale, m.state.propX, m.state.propZ, m.state.propCollide));
+        const row = el('div', 'form-row');
+        row.appendChild(el('label', '', '参与碰撞检测'));
+        const cb = document.createElement('input');
+        cb.type = 'checkbox'; cb.checked = m.state.propCollide;
+        cb.addEventListener('change', () => m.setPropTransform(m.state.propScale, m.state.propX, m.state.propZ, cb.checked));
+        row.appendChild(cb); body.appendChild(row);
+        const b = el('div', 'btn-row');
+        b.appendChild(this._btn('移除摆件', 'btn-danger', () => m.remove('prop')));
+        body.appendChild(b);
+      }
+
+      this._sec(body, '参考模型与署名（CC BY 4.0）');
+      this._note(body, '以下模型均为 CC Attribution 4.0（可商用，须保留作者署名）。面数约 23–33 万，建议按需导入单个模型以保持帧率：');
+      const credits = [
+        ['Stonehenge DJI Mavic', 'jaymie.james', 'https://sketchfab.com/3d-models/stonehenge-dji-mavic-jaymie-james-0947e454c8ad491593ce867f3d29169e'],
+        ['Dji mini 5 pro', 'mmiguelsantos013', 'https://sketchfab.com/3d-models/dji-mini-5-pro-a4e6514b077f42548e4bf226b4b65281'],
+        ['Dji Avata 1', 'mmiguelsantos013', 'https://sketchfab.com/3d-models/dji-avata-1-bf61273ea9ab47b6840b3930697fb42a']
+      ];
+      for (const [title, author, url] of credits) {
+        const row = el('div', 'form-row');
+        const a = document.createElement('a');
+        a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+        a.textContent = title + ' — ' + author;
+        a.style.color = 'var(--cyan)'; a.style.textDecoration = 'none';
+        row.appendChild(a);
+        body.appendChild(row);
+      }
     }
 
     _refreshLiveFields() {

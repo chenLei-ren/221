@@ -1,68 +1,11 @@
 /* ============================================================
- * world.js — Three.js 训练场景、赛道门、障碍物、碰撞几何与相机
+ * world.js — Three.js 场景管理、赛道门、障碍物、碰撞几何与相机
+ * 场景内容由 js/scenes.js 定义，可通过 loadScene(key) 热切换
  * ============================================================ */
 (function (global) {
   'use strict';
   const FPV = global.FPV = global.FPV || {};
   const T = global.THREE;
-
-  function makeGridTexture() {
-    const c = document.createElement('canvas');
-    c.width = c.height = 512;
-    const ctx = c.getContext('2d');
-    ctx.fillStyle = '#1b2430';
-    ctx.fillRect(0, 0, 512, 512);
-    ctx.strokeStyle = 'rgba(110,160,200,0.22)';
-    ctx.lineWidth = 2;
-    for (let i = 0; i <= 512; i += 64) {
-      ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, 512); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(512, i); ctx.stroke();
-    }
-    ctx.strokeStyle = 'rgba(110,160,200,0.09)';
-    ctx.lineWidth = 1;
-    for (let i = 32; i < 512; i += 64) {
-      ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, 512); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(512, i); ctx.stroke();
-    }
-    const tex = new T.CanvasTexture(c);
-    tex.wrapS = tex.wrapT = T.RepeatWrapping;
-    tex.repeat.set(24, 24);
-    tex.anisotropy = 4;
-    return tex;
-  }
-
-  function makeLabelTexture(text, color) {
-    const c = document.createElement('canvas');
-    c.width = 256; c.height = 128;
-    const ctx = c.getContext('2d');
-    ctx.fillStyle = 'rgba(8,14,22,0.82)';
-    ctx.fillRect(0, 0, 256, 128);
-    ctx.strokeStyle = color || '#00e5ff';
-    ctx.lineWidth = 6;
-    ctx.strokeRect(4, 4, 248, 120);
-    ctx.fillStyle = color || '#00e5ff';
-    ctx.font = 'bold 76px sans-serif';
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(text, 128, 66);
-    return new T.CanvasTexture(c);
-  }
-
-  function makePadTexture() {
-    const c = document.createElement('canvas');
-    c.width = c.height = 256;
-    const ctx = c.getContext('2d');
-    ctx.fillStyle = '#18212c';
-    ctx.fillRect(0, 0, 256, 256);
-    ctx.strokeStyle = '#ffcc33'; ctx.lineWidth = 8;
-    ctx.beginPath(); ctx.arc(128, 128, 106, 0, Math.PI * 2); ctx.stroke();
-    ctx.setLineDash([14, 10]); ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.arc(128, 128, 82, 0, Math.PI * 2); ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.fillStyle = '#ffcc33'; ctx.font = 'bold 92px sans-serif';
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText('H', 128, 132);
-    return new T.CanvasTexture(c);
-  }
 
   class World {
     constructor(canvas, config) {
@@ -75,25 +18,28 @@
       this.renderer.outputEncoding = T.sRGBEncoding;
 
       this.scene = new T.Scene();
-      this.scene.background = new T.Color(0x0d1622);
-      this.scene.fog = new T.FogExp2(0x0d1622, 0.0085);
-
       this.camera = new T.PerspectiveCamera(config.cameraFov, window.innerWidth / window.innerHeight, 0.05, 350);
       this.fpvCamera = new T.PerspectiveCamera(config.cameraFov, window.innerWidth / window.innerHeight, 0.05, 350);
       this.chaseCamera = new T.PerspectiveCamera(80, window.innerWidth / window.innerHeight, 0.05, 350);
 
-      this.colliders = [];      // {type:'box'|'cylinder', ...}
-      this.gates = [];          // {center, normal, width, height, group, frameMats, labelMat}
+      this.envGroup = new T.Group();
+      this.scene.add(this.envGroup);
+      this.guideGroup = new T.Group();
+      this.scene.add(this.guideGroup);
+
+      this.colliders = [];
+      this.gates = [];
       this.propHubs = [];
+      this.customDrone = null;
+      this.customProps = [];
       this.shake = 0;
       this.nextGateIndex = 0;
+      this.sceneKey = 'training';
+      this.sceneDef = null;
 
       this._buildLights();
-      this._buildGround();
-      this._buildGates();
-      this._buildObstacles();
       this._buildDrone();
-      this._buildGuides();
+      this.loadScene(config.sceneKey || 'training');
       this.setCameraMode(config.cameraMode);
       window.addEventListener('resize', () => this.resize());
     }
@@ -101,134 +47,146 @@
     resize() {
       const w = window.innerWidth, h = window.innerHeight;
       this.renderer.setSize(w, h, false);
-      this.camera.aspect = w / h;
-      this.camera.updateProjectionMatrix();
-      this.fpvCamera.aspect = w / h;
-      this.fpvCamera.updateProjectionMatrix();
-      this.chaseCamera.aspect = w / h;
-      this.chaseCamera.updateProjectionMatrix();
+      [this.camera, this.fpvCamera, this.chaseCamera].forEach(c => {
+        c.aspect = w / h;
+        c.updateProjectionMatrix();
+      });
     }
 
     _buildLights() {
-      const hemi = new T.HemisphereLight(0x9fd2ff, 0x28323c, 0.95);
-      this.scene.add(hemi);
-      const dir = new T.DirectionalLight(0xfff1d6, 1.15);
-      dir.position.set(28, 46, 18);
-      this.scene.add(dir);
-      const fill = new T.DirectionalLight(0x4aa8ff, 0.35);
-      fill.position.set(-30, 18, -26);
-      this.scene.add(fill);
+      this.lights = {
+        hemi: new T.HemisphereLight(0x9fd2ff, 0x28323c, 0.95),
+        dir: new T.DirectionalLight(0xfff1d6, 1.15),
+        fill: new T.DirectionalLight(0x4aa8ff, 0.35)
+      };
+      this.lights.dir.position.set(28, 46, 18);
+      this.lights.fill.position.set(-30, 18, -26);
+      this.scene.add(this.lights.hemi, this.lights.dir, this.lights.fill);
     }
 
-    _buildGround() {
-      const ground = new T.Mesh(
-        new T.PlaneGeometry(96, 96),
-        new T.MeshStandardMaterial({ map: makeGridTexture(), roughness: 0.92, metalness: 0.05 })
-      );
-      ground.rotation.x = -Math.PI / 2;
-      this.scene.add(ground);
-
-      // 起降 pad
-      const pad = new T.Mesh(
-        new T.CircleGeometry(2.4, 48),
-        new T.MeshStandardMaterial({ map: makePadTexture(), roughness: 0.8, side: T.DoubleSide })
-      );
-      pad.rotation.x = -Math.PI / 2;
-      pad.position.set(0, 0.012, 0);
-      this.scene.add(pad);
-
-      // 边界围栏（视觉 + 碰撞）
-      const B = 45;
-      const wallMat = new T.MeshStandardMaterial({ color: 0x26384a, roughness: 0.7, metalness: 0.2 });
-      const stripeMat = new T.MeshBasicMaterial({ color: 0xffaa22 });
-      const specs = [
-        { x: 0, z: -B, w: B * 2, d: 0.6, nx: 0, nz: 1 },
-        { x: 0, z: B, w: B * 2, d: 0.6, nx: 0, nz: -1 },
-        { x: -B, z: 0, w: 0.6, d: B * 2, nx: 1, nz: 0 },
-        { x: B, z: 0, w: 0.6, d: B * 2, nx: -1, nz: 0 }
-      ];
-      for (const s of specs) {
-        const m = new T.Mesh(new T.BoxGeometry(s.w, 3.2, s.d), wallMat);
-        m.position.set(s.x, 1.6, s.z);
-        this.scene.add(m);
-        const stripe = new T.Mesh(new T.BoxGeometry(s.w, 0.18, s.d + 0.04), stripeMat);
-        stripe.position.set(s.x, 3.2, s.z);
-        this.scene.add(stripe);
-        this.colliders.push({
-          type: 'box', label: '边界围栏',
-          min: new T.Vector3(s.x - s.w / 2, 0, s.z - s.d / 2),
-          max: new T.Vector3(s.x + s.w / 2, 3.2, s.z + s.d / 2)
-        });
+    setAtmosphere(a) {
+      if (!a) return;
+      this.scene.background = new T.Color(a.bg);
+      this.scene.fog = new T.FogExp2(a.bg, a.fog);
+      if (a.hemi) {
+        this.lights.hemi.color.setHex(a.hemi[0]);
+        this.lights.hemi.groundColor.setHex(a.hemi[1]);
+        this.lights.hemi.intensity = a.hemi[2];
+      }
+      if (a.dir) {
+        this.lights.dir.color.setHex(a.dir[0]);
+        this.lights.dir.intensity = a.dir[1];
+        this.lights.dir.position.set(a.dir[2], a.dir[3], a.dir[4]);
+      }
+      if (a.fill) {
+        this.lights.fill.color.setHex(a.fill[0]);
+        this.lights.fill.intensity = a.fill[1];
+        this.lights.fill.position.set(a.fill[2], a.fill[3], a.fill[4]);
       }
     }
 
-    _buildGates() {
-      // 赛道：G0 起终点门，G1..G6 计时门
-      const defs = [
-        { name: '起终点', x: 0, z: -5, y: 3.0, w: 5.6, h: 3.6, yaw: 0 },
-        { name: 'G1', x: 0, z: -22, y: 3.0, w: 5.0, h: 3.4, yaw: 0 },
-        { name: 'G2', x: -18, z: -30, y: 4.0, w: 5.0, h: 3.4, yaw: -0.65 },
-        { name: 'G3', x: -30, z: -8, y: 2.6, w: 5.0, h: 3.4, yaw: Math.PI / 2 },
-        { name: 'G4', x: -18, z: 14, y: 4.4, w: 5.0, h: 3.4, yaw: 2.35 },
-        { name: 'G5', x: 10, z: 22, y: 3.0, w: 5.0, h: 3.4, yaw: Math.PI / 2 },
-        { name: 'G6', x: 24, z: 2, y: 4.0, w: 5.0, h: 3.4, yaw: 0 }
-      ];
-      for (let i = 0; i < defs.length; i++) {
-        const d = defs[i];
-        const group = new T.Group();
-        group.position.set(d.x, 0, d.z);
-        group.rotation.y = d.yaw;
-        const frameMat = new T.MeshStandardMaterial({
-          color: 0x19d8ff, emissive: 0x0a7a99, emissiveIntensity: 0.75,
-          roughness: 0.35, metalness: 0.5
-        });
-        const bar = 0.26;
-        const bottomY = d.y - d.h / 2;
-        const topY = d.y + d.h / 2;
-        const left = new T.Mesh(new T.BoxGeometry(bar, d.h, bar), frameMat);
-        left.position.set(-d.w / 2, d.y, 0);
-        const right = left.clone(); right.position.x = d.w / 2;
-        const top = new T.Mesh(new T.BoxGeometry(d.w + bar, bar, bar), frameMat);
-        top.position.set(0, topY, 0);
-        const bottom = new T.Mesh(new T.BoxGeometry(d.w + bar, bar, bar), frameMat);
-        bottom.position.set(0, bottomY, 0);
-        group.add(left, right, top, bottom);
-
-        const inner = new T.Mesh(
-          new T.PlaneGeometry(d.w - 0.2, d.h - 0.2),
-          new T.MeshBasicMaterial({ color: 0x00d9ff, transparent: true, opacity: 0.075, side: T.DoubleSide, depthWrite: false })
-        );
-        inner.position.set(0, d.y, 0);
-        group.add(inner);
-
-        const labelMat = new T.MeshBasicMaterial({ map: makeLabelTexture(i === 0 ? 'FINISH' : 'G' + i, '#00e5ff'), transparent: true, side: T.DoubleSide });
-        const label = new T.Mesh(new T.PlaneGeometry(1.6, 0.8), labelMat);
-        label.position.set(0, topY + 0.55, 0);
-        group.add(label);
-
-        // 支撑腿（地面到门下沿）
-        const footMat = new T.MeshStandardMaterial({ color: 0x334455, roughness: 0.8 });
-        for (const sx of [-1, 1]) {
-          const legH = Math.max(0.1, bottomY);
-          const leg = new T.Mesh(new T.BoxGeometry(0.14, legH, 0.14), footMat);
-          leg.position.set(sx * d.w / 2, legH / 2, 0);
-          const foot = new T.Mesh(new T.BoxGeometry(0.7, 0.16, 0.7), footMat);
-          foot.position.set(sx * d.w / 2, 0.08, 0);
-          group.add(leg, foot);
+    /* ---- 场景加载 / 热切换 ---- */
+    loadScene(key) {
+      const defs = FPV.SCENES || {};
+      const def = defs[key] || defs.training;
+      if (!def) return false;
+      // 清理旧场景几何与材质
+      this._disposeGroup(this.envGroup);
+      this._disposeGroup(this.guideGroup);
+      this.envGroup.clear();
+      this.guideGroup.clear();
+      // 清理导入的场景摆件
+      this.customProps.forEach(p => {
+        if (p.collider) {
+          const idx = this.colliders.indexOf(p.collider);
+          if (idx >= 0) this.colliders.splice(idx, 1);
         }
-        this.scene.add(group);
+      });
+      this.customProps = [];
+      this.colliders = [];
+      this.gates = [];
+      this.sceneKey = def.key;
+      this.sceneDef = def;
+      this.cfg.sceneKey = def.key;
+      this.setAtmosphere(def.atmosphere);
 
-        // 通行方向：门本地 -Z 方向为前进方向
-        const normal = new T.Vector3(0, 0, -1).applyAxisAngle(new T.Vector3(0, 1, 0), d.yaw).normalize();
-        this.gates.push({
-          id: i, name: d.name,
-          center: new T.Vector3(d.x, d.y, d.z),
-          normal, width: d.w, height: d.h, yaw: d.yaw,
-          group, frameMat, innerMat: inner.material, labelMat,
-          colliders: this._gateColliders(d, i)
-        });
-        this.colliders.push(...this.gates[this.gates.length - 1].colliders);
+      def.gates.forEach((d, i) => this.addGate(d, i));
+      def.build(this);
+      this._buildGuides();
+      this.setNextGate(1);
+      return true;
+    }
+
+    _disposeGroup(group) {
+      group.traverse(o => {
+        if (o.geometry) o.geometry.dispose();
+        if (o.material) {
+          const mats = Array.isArray(o.material) ? o.material : [o.material];
+          mats.forEach(m => { if (m.map) m.map.dispose(); m.dispose(); });
+        }
+      });
+    }
+
+    add(obj) { this.envGroup.add(obj); return obj; }
+    addCollider(c) { this.colliders.push(c); return c; }
+
+    addGate(d, i) {
+      const group = new T.Group();
+      group.position.set(d.x, 0, d.z);
+      group.rotation.y = d.yaw;
+      const frameMat = new T.MeshStandardMaterial({
+        color: 0x19d8ff, emissive: 0x0a7a99, emissiveIntensity: 0.75,
+        roughness: 0.35, metalness: 0.5
+      });
+      const bar = 0.26;
+      const bottomY = d.y - d.h / 2;
+      const topY = d.y + d.h / 2;
+      const left = new T.Mesh(new T.BoxGeometry(bar, d.h, bar), frameMat);
+      left.position.set(-d.w / 2, d.y, 0);
+      const right = left.clone(); right.position.x = d.w / 2;
+      const top = new T.Mesh(new T.BoxGeometry(d.w + bar, bar, bar), frameMat);
+      top.position.set(0, topY, 0);
+      const bottom = new T.Mesh(new T.BoxGeometry(d.w + bar, bar, bar), frameMat);
+      bottom.position.set(0, bottomY, 0);
+      group.add(left, right, top, bottom);
+
+      const inner = new T.Mesh(
+        new T.PlaneGeometry(d.w - 0.2, d.h - 0.2),
+        new T.MeshBasicMaterial({ color: 0x00d9ff, transparent: true, opacity: 0.075, side: T.DoubleSide, depthWrite: false })
+      );
+      inner.position.set(0, d.y, 0);
+      group.add(inner);
+
+      const labelMat = new T.MeshBasicMaterial({
+        map: FPV.makeLabelTexture(i === 0 ? 'FINISH' : 'G' + i, '#00e5ff'),
+        transparent: true, side: T.DoubleSide
+      });
+      const label = new T.Mesh(new T.PlaneGeometry(1.6, 0.8), labelMat);
+      label.position.set(0, topY + 0.55, 0);
+      group.add(label);
+
+      const footMat = new T.MeshStandardMaterial({ color: 0x334455, roughness: 0.8 });
+      for (const sx of [-1, 1]) {
+        const legH = Math.max(0.1, bottomY);
+        const leg = new T.Mesh(new T.BoxGeometry(0.14, legH, 0.14), footMat);
+        leg.position.set(sx * d.w / 2, legH / 2, 0);
+        const foot = new T.Mesh(new T.BoxGeometry(0.7, 0.16, 0.7), footMat);
+        foot.position.set(sx * d.w / 2, 0.08, 0);
+        group.add(leg, foot);
       }
+      this.envGroup.add(group);
+
+      const normal = new T.Vector3(0, 0, -1).applyAxisAngle(new T.Vector3(0, 1, 0), d.yaw).normalize();
+      const gate = {
+        id: i, name: d.name,
+        center: new T.Vector3(d.x, d.y, d.z),
+        normal, width: d.w, height: d.h, yaw: d.yaw,
+        group, frameMat, innerMat: inner.material, labelMat,
+        colliders: this._gateColliders(d, i)
+      };
+      this.gates.push(gate);
+      this.colliders.push(...gate.colliders);
+      return gate;
     }
 
     _gateColliders(d, id) {
@@ -251,78 +209,16 @@
       return list;
     }
 
-    _buildObstacles() {
-      const coneMat = new T.MeshStandardMaterial({ color: 0xff6b2b, roughness: 0.55, metalness: 0.1 });
-      const stripeMat = new T.MeshStandardMaterial({ color: 0xf5f7fa, roughness: 0.6 });
-      const wallMat = new T.MeshStandardMaterial({ color: 0x4a5b6e, roughness: 0.85 });
-      const hazMat = new T.MeshStandardMaterial({ color: 0xffcc33, roughness: 0.6 });
-
-      // 绕桩训练：6 根立柱
-      const pylons = [
-        [-5, -13], [5, -13], [-8, -18], [8, -18],
-        [-3, 4], [3, 10], [-3, 16], [3, 22],
-        [14, -8], [18, 14], [-24, -20], [28, 12]
-      ];
-      for (const [x, z] of pylons) {
-        const h = 3.6;
-        const cyl = new T.Mesh(new T.CylinderGeometry(0.42, 0.5, h, 16), coneMat);
-        cyl.position.set(x, h / 2, z);
-        const s1 = new T.Mesh(new T.CylinderGeometry(0.435, 0.445, 0.35, 16), stripeMat);
-        s1.position.set(x, 1.2, z);
-        const s2 = s1.clone(); s2.position.y = 2.5;
-        const cap = new T.Mesh(new T.CylinderGeometry(0.55, 0.55, 0.14, 16), hazMat);
-        cap.position.set(x, h + 0.07, z);
-        this.scene.add(cyl, s1, s2, cap);
-        this.colliders.push({ type: 'cylinder', label: '训练立柱', x, z, radius: 0.5, yMin: 0, yMax: h + 0.14 });
-      }
-
-      // 障碍墙
-      const walls = [
-        { x: -12, z: -4, w: 0.8, h: 3.2, d: 8.0 },
-        { x: 13, z: 6, w: 8.0, h: 2.6, d: 0.8 },
-        { x: 0, z: 13, w: 5.0, h: 1.8, d: 0.8 },
-        { x: -24, z: 2, w: 0.8, h: 4.5, d: 7.0 },
-        { x: 22, z: -18, w: 6.0, h: 3.6, d: 0.8 }
-      ];
-      for (const w of walls) {
-        const mesh = new T.Mesh(new T.BoxGeometry(w.w, w.h, w.d), wallMat);
-        mesh.position.set(w.x, w.h / 2, w.z);
-        const trim = new T.Mesh(new T.BoxGeometry(w.w + 0.04, 0.16, w.d + 0.04), hazMat);
-        trim.position.set(w.x, w.h, w.z);
-        this.scene.add(mesh, trim);
-        this.colliders.push({
-          type: 'box', label: '障碍墙',
-          min: new T.Vector3(w.x - w.w / 2, 0, w.z - w.d / 2),
-          max: new T.Vector3(w.x + w.w / 2, w.h, w.z + w.d / 2)
-        });
-      }
-
-      // 悬空平台（可从下方穿越或上方飞过）
-      const plat = new T.Mesh(new T.BoxGeometry(7, 0.5, 4), wallMat);
-      plat.position.set(-12, 5.2, 17);
-      const platTrim = new T.Mesh(new T.BoxGeometry(7.1, 0.1, 4.1), hazMat);
-      platTrim.position.set(-12, 5.5, 17);
-      this.scene.add(plat, platTrim);
-      this.colliders.push({
-        type: 'box', label: '悬空平台',
-        min: new T.Vector3(-15.5, 4.95, 15),
-        max: new T.Vector3(-8.5, 5.45, 19)
-      });
-    }
-
     _buildDrone() {
       this.droneGroup = new T.Group();
       this.droneModel = new T.Group();
       const frameMat = new T.MeshStandardMaterial({ color: 0x1d232b, roughness: 0.45, metalness: 0.65 });
       const accentMat = new T.MeshStandardMaterial({ color: 0xff4d4d, emissive: 0x661111, roughness: 0.4 });
-      const body = new T.Mesh(new T.BoxGeometry(0.11, 0.045, 0.16), frameMat);
-      this.droneModel.add(body);
+      this.droneModel.add(new T.Mesh(new T.BoxGeometry(0.11, 0.045, 0.16), frameMat));
       const cam = new T.Mesh(new T.BoxGeometry(0.05, 0.04, 0.05), accentMat);
-      cam.position.set(0, 0.04, -0.075);
-      cam.rotation.x = -0.35;
+      cam.position.set(0, 0.04, -0.075); cam.rotation.x = -0.35;
       this.droneModel.add(cam);
-      const armAngles = [Math.PI / 4, 3 * Math.PI / 4, 5 * Math.PI / 4, 7 * Math.PI / 4];
-      for (const a of armAngles) {
+      [Math.PI / 4, 3 * Math.PI / 4, 5 * Math.PI / 4, 7 * Math.PI / 4].forEach(a => {
         const mx = Math.cos(a) * 0.13, mz = Math.sin(a) * 0.13;
         const arm = new T.Mesh(new T.BoxGeometry(0.02, 0.012, 0.15), frameMat);
         arm.position.set(mx / 2, 0, mz / 2);
@@ -336,11 +232,10 @@
         prop.position.set(mx, 0.032, mz);
         this.droneModel.add(prop);
         this.propHubs.push(prop);
-      }
+      });
       this.droneGroup.add(this.droneModel);
       this.scene.add(this.droneGroup);
 
-      // FPV 相机绑定在机身上，默认上仰 config.cameraTilt 度
       this.fpvCamera.position.set(0, 0.045, -0.06);
       this.fpvCamera.rotation.x = this.cfg.cameraTilt * Math.PI / 180;
       this.fpvCamera.fov = this.cfg.cameraFov;
@@ -349,21 +244,20 @@
     }
 
     _buildGuides() {
-      this.guideGroup = new T.Group();
       const pts = this.gates.map(g => g.center.clone());
       pts.push(this.gates[0].center.clone());
-      const line = new T.Line(
+      this.guideGroup.add(new T.Line(
         new T.BufferGeometry().setFromPoints(pts),
         new T.LineBasicMaterial({ color: 0x2ad4ff, transparent: true, opacity: 0.35 })
-      );
-      this.guideGroup.add(line);
-      this.scene.add(this.guideGroup);
+      ));
       this.guideGroup.visible = this.cfg.showGuides;
     }
 
     setCameraMode(mode) {
       this.cfg.cameraMode = mode === 'chase' ? 'chase' : 'fpv';
-      this.droneModel.visible = this.cfg.cameraMode === 'chase';
+      const isChase = this.cfg.cameraMode === 'chase';
+      this.droneModel.visible = isChase && !this.customDrone;
+      if (this.customDrone) this.customDrone.visible = isChase;
     }
 
     updateCameraSettings() {
@@ -371,6 +265,89 @@
       this.fpvCamera.fov = this.cfg.cameraFov;
       this.fpvCamera.updateProjectionMatrix();
       this.guideGroup.visible = this.cfg.showGuides;
+    }
+
+    /* ---- 自定义 GLB/GLTF 模型 ---- */
+    _normalizeModel(scene, targetSize) {
+      const box = new T.Box3().setFromObject(scene);
+      const size = box.getSize(new T.Vector3());
+      const maxDim = Math.max(size.x, size.y, size.z) || 1;
+      scene.scale.setScalar(targetSize / maxDim);
+      const b2 = new T.Box3().setFromObject(scene);
+      const c2 = b2.getCenter(new T.Vector3());
+      scene.position.x -= c2.x;
+      scene.position.z -= c2.z;
+      scene.position.y -= b2.min.y;
+    }
+
+    setCustomDrone(scene, scale, yaw) {
+      this.clearCustomDrone();
+      this._normalizeModel(scene, 0.38);
+      const holder = new T.Group();
+      holder.add(scene);
+      holder.position.set(0, -0.11, 0);
+      holder.rotation.y = (yaw || 0) * Math.PI / 180;
+      holder.scale.setScalar(scale || 1);
+      holder.visible = this.cfg.cameraMode === 'chase';
+      this.droneGroup.add(holder);
+      this.customDrone = holder;
+      this.droneModel.visible = false;
+    }
+
+    clearCustomDrone() {
+      if (this.customDrone) {
+        this.droneGroup.remove(this.customDrone);
+        this.customDrone = null;
+      }
+      this.droneModel.visible = this.cfg.cameraMode === 'chase';
+    }
+
+    _updatePropCollider(prop) {
+      if (prop.collider) {
+        const idx = this.colliders.indexOf(prop.collider);
+        if (idx >= 0) this.colliders.splice(idx, 1);
+        prop.collider = null;
+      }
+      if (!prop.collide) return;
+      prop.holder.updateMatrixWorld(true);
+      const box = new T.Box3().setFromObject(prop.holder);
+      prop.collider = {
+        type: 'box', label: '自定义模型',
+        min: box.min.clone(), max: box.max.clone()
+      };
+      this.colliders.push(prop.collider);
+    }
+
+    addCustomProp(scene, x, z, scale, collide) {
+      this._normalizeModel(scene, 6);
+      const holder = new T.Group();
+      holder.add(scene);
+      holder.position.set(x, 0, z);
+      holder.scale.setScalar(scale || 1);
+      this.scene.add(holder);
+      const prop = { holder, collide: collide !== false, collider: null };
+      this.customProps.push(prop);
+      this._updatePropCollider(prop);
+      return prop;
+    }
+
+    updateCustomProp(prop, x, z, scale, collide) {
+      if (!prop) return;
+      prop.holder.position.set(x, 0, z);
+      prop.holder.scale.setScalar(scale || 1);
+      prop.collide = collide !== false;
+      this._updatePropCollider(prop);
+    }
+
+    removeCustomProp(prop) {
+      if (!prop) return;
+      if (prop.collider) {
+        const idx = this.colliders.indexOf(prop.collider);
+        if (idx >= 0) this.colliders.splice(idx, 1);
+      }
+      this.scene.remove(prop.holder);
+      const i = this.customProps.indexOf(prop);
+      if (i >= 0) this.customProps.splice(i, 1);
     }
 
     setNextGate(index) {
@@ -387,7 +364,6 @@
       }
     }
 
-    /* 同步无人机位姿并渲染 */
     render(physics, dt) {
       this.droneGroup.position.copy(physics.pos);
       this.droneGroup.quaternion.copy(physics.quat);
@@ -396,7 +372,6 @@
         this.propHubs[i].rotation.y += (i % 2 ? -1 : 1) * spin;
         this.propHubs[i].material.opacity = 0.18 + physics.motorSpin * 0.55;
       }
-
       if (this.shake > 0) this.shake = Math.max(0, this.shake - dt * 2.2);
       if (this.cfg.cameraMode === 'fpv') {
         this.camera.position.copy(this.fpvCamera.getWorldPosition(new T.Vector3()));
@@ -419,7 +394,6 @@
       this.renderer.render(this.scene, active);
     }
 
-    /* ---- 碰撞检测：球体 vs box / cylinder，返回最深穿透的法向与强度 ---- */
     checkCollision(pos, radius) {
       let best = null;
       for (const c of this.colliders) {
@@ -428,12 +402,11 @@
           const cx = Math.max(c.min.x, Math.min(pos.x, c.max.x));
           const cy = Math.max(c.min.y, Math.min(pos.y, c.max.y));
           const cz = Math.max(c.min.z, Math.min(pos.z, c.max.z));
-          let dx = pos.x - cx, dy = pos.y - cy, dz = pos.z - cz;
-          let dist = Math.hypot(dx, dy, dz);
+          const dx = pos.x - cx, dy = pos.y - cy, dz = pos.z - cz;
+          const dist = Math.hypot(dx, dy, dz);
           if (dist < radius) {
             if (dist > 1e-5) { nx = dx / dist; ny = dy / dist; nz = dz / dist; pen = radius - dist; }
             else {
-              // 球心在盒内，选择最近的面推出
               const faces = [
                 { d: pos.x - c.min.x, n: [-1, 0, 0] }, { d: c.max.x - pos.x, n: [1, 0, 0] },
                 { d: pos.y - c.min.y, n: [0, -1, 0] }, { d: c.max.y - pos.y, n: [0, 1, 0] },
@@ -461,7 +434,6 @@
       return best;
     }
 
-    /* ---- 赛道门穿越判定 ---- */
     checkGateCrossing(prevPos, currPos, gate) {
       const p0 = prevPos.clone().sub(gate.center);
       const p1 = currPos.clone().sub(gate.center);
@@ -470,7 +442,6 @@
       if (!(d0 < 0 && d1 >= 0)) return false;
       const t = -d0 / (d1 - d0);
       const hit = p0.clone().lerp(p1, t);
-      // 转换到门本地坐标
       const local = hit.clone().applyAxisAngle(new T.Vector3(0, 1, 0), -gate.yaw);
       return Math.abs(local.x) < gate.width / 2 - 0.25 &&
         Math.abs(local.y) < gate.height / 2 - 0.15;

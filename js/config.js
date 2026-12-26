@@ -19,6 +19,7 @@
   function defaultConfig() {
     return {
       activeDevice: 'keyboard',
+      sceneKey: 'training',
       cameraMode: 'fpv',
       cameraTilt: 20,      // 度，FPV 相机上仰角
       cameraFov: 100,      // 度
